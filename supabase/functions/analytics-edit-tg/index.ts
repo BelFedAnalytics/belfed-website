@@ -1,3 +1,8 @@
+// analytics-edit-tg v7 (2026-11-30)
+// v7: optional silent chart replacement. With body.replace_charts=true the pictures of
+//   sections published as photo/album are replaced in place with editMessageMedia (no new
+//   message, no notification). Optional body.chart_positions=[...] limits it to sections.
+//   Album siblings are addressed as photo_msg_id+i (ids of one album are consecutive).
 // analytics-edit-tg v6 (2026-10-30)
 // v6: format-aware section editing, matching analytics-publish v45.
 //   - Sections published as an article (stored mode "article") are re-rendered with
@@ -249,6 +254,38 @@ async function tgEditRich(chatId, messageId, html) {
   return "error";
 }
 
+// v7: replace the picture (and caption) of an already published photo message in place.
+async function tgEditMedia(chatId, messageId, photoUrl, caption) {
+  let buf, ct = "image/png", filename = "photo.png";
+  try {
+    const dl = await fetch(photoUrl);
+    if (!dl.ok) return `download_failed:${dl.status}`;
+    buf = await dl.arrayBuffer();
+    ct = dl.headers.get("content-type") ?? "image/png";
+    filename = (photoUrl.split("/").pop() ?? "photo.png").split("?")[0];
+  } catch (e) { return `download_error:${String(e)}`; }
+  const media = { type: "photo", media: "attach://photo0" };
+  if (caption) { media.caption = caption; media.parse_mode = "HTML"; }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const fd = new FormData();
+    fd.append("chat_id", String(chatId));
+    fd.append("message_id", String(messageId));
+    fd.append("media", JSON.stringify(media));
+    fd.append("photo0", new Blob([buf], { type: ct }), filename);
+    const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/editMessageMedia`, { method: "POST", body: fd });
+    let p; try { p = await res.json(); } catch { p = {}; }
+    if (p.ok) return "ok";
+    const ra = p.parameters?.retry_after;
+    if (res.status === 429 && ra && ra <= 20) { await new Promise((r) => setTimeout(r, (ra + 1) * 1000)); continue; }
+    const desc = String(p.description ?? "").toLowerCase();
+    if (desc.includes("not modified")) return "unchanged";
+    if (desc.includes("can't be edited") || desc.includes("not found")) return "stale";
+    console.error("editMessageMedia error:", p);
+    return "error";
+  }
+  return "rate_limited";
+}
+
 Deno.serve(async (req) => {
   const origin = req.headers.get("origin");
   const headers = cors(origin);
@@ -267,6 +304,8 @@ Deno.serve(async (req) => {
   const { data: sections } = await supa.from("analytics_sections").select("*").eq("report_id", body.report_id).order("position", { ascending: true });
   const allSections = sections ?? [];
   const langs = body.langs ?? ["ru", "en"];
+  const replaceCharts = body.replace_charts === true;
+  const chartPositions = Array.isArray(body.chart_positions) ? body.chart_positions.map(Number) : null;
 
   const out = {};
   for (const lang of langs) {
@@ -290,7 +329,7 @@ Deno.serve(async (req) => {
       const fmt = chooseSectionFormat(caps.full, charts.length);
       const publishedAsArticle = ref.mode === "article";
       const publishedAsText = typeof ref.mode === "string" && ref.mode.startsWith("no_photo");
-      let photoStatus = null; let note = null;
+      let photoStatus = null; let note = null; let chartsStatus = null;
       if (ref.photo_msg_id) {
         if (publishedAsArticle) {
           const html = buildSectionArticleHtml(caps.parts, charts, lang, report);
@@ -306,9 +345,23 @@ Deno.serve(async (req) => {
           if (fmt.format === "article") note = "republish_needed";
           const t = tgVisibleLength(caps.full) <= TG_FMT_CAPTION_LIMIT ? caps.full : trimCaption(caps.full);
           photoStatus = await tgEditCaption(chatId, ref.photo_msg_id, t);
+          // v7: silent in-place chart replacement (single photo or album)
+          if (replaceCharts && charts.length > 0 && (!chartPositions || chartPositions.includes(section.position))) {
+            const nextRef = (ids.sections ?? [])
+              .filter((x) => typeof x.photo_msg_id === "number" && x.photo_msg_id > ref.photo_msg_id)
+              .sort((a, b) => a.photo_msg_id - b.photo_msg_id)[0];
+            const maxCharts = nextRef ? Math.min(charts.length, nextRef.photo_msg_id - ref.photo_msg_id) : charts.length;
+            const res = [];
+            for (let k = 0; k < maxCharts; k++) {
+              res.push(await tgEditMedia(chatId, ref.photo_msg_id + k, charts[k].url, k === 0 ? t : null));
+              await new Promise((r) => setTimeout(r, 400));
+            }
+            chartsStatus = res.every((x) => x === "ok" || x === "unchanged") ? "ok" : res.join(",");
+            if (maxCharts < charts.length) chartsStatus += ";album_ids_unknown";
+          }
         }
       }
-      status.sections.push({ position: section.position, photo: photoStatus, format: publishedAsArticle ? "article" : (publishedAsText || (!ref.mode && charts.length === 0) ? "text" : "photo"), ...(note ? { note } : {}) });
+      status.sections.push({ position: section.position, photo: photoStatus, format: publishedAsArticle ? "article" : (publishedAsText || (!ref.mode && charts.length === 0) ? "text" : "photo"), ...(note ? { note } : {}), ...(chartsStatus ? { charts: chartsStatus } : {}) });
       await new Promise(r => setTimeout(r, 250));
     }
     out[lang] = status;
