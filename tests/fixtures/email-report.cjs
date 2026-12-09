@@ -75,6 +75,7 @@ const S = [
 const LEAD_RU = 'Десять компаний обеспечивают 70% ожидаемого роста прибыли S&P 500, для полупроводников закладывают чистую маржу около 50%, а гиперскейлерам прогнозируют 2 трлн долларов денежного потока. Похоже, возврат к среднему и номинальный ВВП больше не работают.\n\nВ этом обзоре мы разбираем самые агрессивные прогнозы Уолл-стрит по прибылям, растущий разрыв между продавцами и покупателями ИИ и риски возврата к долгосрочным трендам.';
 const LEAD_EN = 'Ten companies deliver 70% of the expected S&P 500 earnings growth, semiconductors are priced for net margins near 50%, and hyperscalers are forecast to generate $2 trillion of cash flow. Mean reversion and nominal GDP seem to have stopped working.\n\nThis review walks through the most aggressive Wall Street earnings forecasts, the widening gap between sellers and buyers of AI, and the risks of a return to long-term trends.';
 
+// options.clean: no data defects (fixed captions, EN chart for every section).
 // options.conclusion: add an open key-takeaway section; options.closedBody: fill the closed section with text.
 function rows(options = {}) {
   const report = {
@@ -92,6 +93,13 @@ function rows(options = {}) {
     chart_images: [{ url: CHARTS[i], url_en: i === 2 ? null : CHARTS[i], caption_ru: s[4], caption_en: s[5] }],
     is_public: true, linked_post_id: null,
   }));
+  if (options.clean) {
+    report.title_ru = 'Оценка без права на ошибку: опора на десятерых';
+    for (const sec of sections) for (const ch of sec.chart_images) ch.url_en = ch.url_en || ch.url;
+    sections[3].chart_images[0].caption_ru = JUNK_HEAD.trim();
+    sections[6].chart_images[0].caption_ru = 'Денежные потоки и капзатраты гиперскейлеров, 2021–2030E (Источник: Apollo)';
+    sections[6].chart_images[0].caption_en = "Hyperscalers' cash flows and capex, 2021-2030E (Source: Apollo)";
+  }
   // Closed, empty section that has only a label (the lone line at the end of the 08.12 email).
   sections.push({
     position: 10, is_conclusion: false,
