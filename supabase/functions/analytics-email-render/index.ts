@@ -72,13 +72,181 @@ function escapeHtml(s: string): string {
     .replace(/'/g, "&#39;");
 }
 
+// ─── Pure helpers (no network, no database) ───────────────────────
+
+// Words that keep their capitals when displayTitle() lowercases an ALL CAPS title.
+const KEEP_UPPER = [
+  "S&P", "NVIDIA", "SMH", "BTC", "ETH", "ИИ", "США", "ВВП", "ФРС", "EPS", "ETF", "AI", "US", "GDP", "MSTR", "UNH", "NVDA",
+];
+
+// Strings that must never reach a subscriber (drafts, prompts, service labels).
+const GARBAGE_MARKERS = [
+  "Show me", "Give me the summary", "Translate the chart", "Headline ·", "Body ·",
+  "Заголовок ·", "Текст ·", "Хэштеги", "Лента / Timeline", "// CHART", "image.jpg",
+];
+
+const MONTHS_FULL = {
+  ru: ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"],
+  en: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+} as const;
+
+const CAPTION_MAX_ALT = 160;       // alt text limit
+const CAPTION_MAX_LINT = 200;      // caption_too_long threshold
+const BODY_MAX_LINT = 2500;        // body_too_long threshold
+const WORDS_PER_MINUTE = 180;
+
+// Trims the string and collapses runs of spaces (newlines are kept).
+function cleanText(s: unknown): string {
+  return String(s ?? "").replace(/[ \t\u00a0]+/g, " ").replace(/ ?\n ?/g, "\n").trim();
+}
+
+// Alt text for a chart: cleaned caption; if too long, cut after the closing
+// bracket that follows "Источник:" / "Source:", otherwise to the first 160 chars.
+function cleanCaption(s: unknown): string {
+  let t = cleanText(s).replace(/\s*\n\s*/g, " ");
+  if (t.length > CAPTION_MAX_ALT) {
+    const m = /(Источник|Source):/i.exec(t);
+    let cut = -1;
+    if (m) {
+      const close = t.indexOf(")", m.index);
+      if (close >= 0) cut = close + 1;
+    }
+    t = cut > 0 ? t.slice(0, cut) : t.slice(0, CAPTION_MAX_ALT);
+    if (t.length > CAPTION_MAX_ALT) t = t.slice(0, CAPTION_MAX_ALT);
+    t = t.trim();
+  }
+  return t;
+}
+
+function hasGarbageMarker(s: unknown): boolean {
+  const t = String(s ?? "").toLowerCase();
+  return GARBAGE_MARKERS.some(m => t.includes(m.toLowerCase()));
+}
+
+// ALL CAPS titles (longer than 12 chars) become "Sentence case", keeping KEEP_UPPER words.
+function displayTitle(s: unknown): string {
+  const t = cleanText(s);
+  if (t.length <= 12 || /\p{Ll}/u.test(t)) return t;
+  const out = t.split(/(\s+)/).map(tok => {
+    if (/^\s*$/.test(tok)) return tok;
+    const core = tok.replace(/^[^\p{L}\p{N}&]+|[^\p{L}\p{N}&]+$/gu, "");
+    return KEEP_UPPER.includes(core) ? tok : tok.toLowerCase();
+  }).join("");
+  return out.replace(/\p{L}/u, c => c.toUpperCase());
+}
+
+function countWords(s: string): number {
+  const m = String(s || "").match(/[\p{L}\p{N}]+/gu);
+  return m ? m.length : 0;
+}
+
+// Words in the lead and in all open sections divided by 180, rounded, minimum 1.
+function readingMinutes(report: Report): number {
+  let words = countWords(report.subtitle);
+  for (const sec of report.sections) {
+    if (!sec.is_public) continue;
+    words += countWords(sec.headline) + countWords(sec.body);
+  }
+  return Math.max(1, Math.round(words / WORDS_PER_MINUTE));
+}
+
+// RU "8 декабря 2026", EN "December 8, 2026".
+function formatDate(dateStr: string, lang: "ru" | "en"): string {
+  const d = new Date(dateStr + (String(dateStr).includes("T") ? "" : "T00:00:00Z"));
+  if (isNaN(d.getTime())) return String(dateStr || "");
+  const day = d.getUTCDate();
+  const month = MONTHS_FULL[lang][d.getUTCMonth()];
+  const year = d.getUTCFullYear();
+  return lang === "ru" ? `${day} ${month} ${year}` : `${month} ${day}, ${year}`;
+}
+
+// Two-digit ordinal among open sections; leftover text of the DB label (digits and
+// spaces removed) is appended: "03 · BTC".
+function sectionNumber(index: number, label?: string | null): string {
+  const num = String(index + 1).padStart(2, "0");
+  const rest = cleanText(String(label ?? "").replace(/[0-9]/g, ""))
+    .replace(/^[\s·.:;,\-–—\/|#_]+|[\s·.:;,\-–—\/|#_]+$/g, "");
+  return rest ? `${num} · ${rest}` : num;
+}
+
+// A section is empty when it has no headline, no text and no charts.
+function isEmptySection(sec: Section): boolean {
+  return !cleanText(sec.headline) && !cleanText(sec.body) && !(sec.charts && sec.charts.length > 0);
+}
+
+interface LaidSection { sec: Section; num: string }
+interface Layout {
+  open: LaidSection[];          // open, non-empty, non-conclusion sections in order
+  conclusion: Section | null;   // open, non-empty conclusion section
+  closed: Section[];            // is_public=false sections (teasers only)
+}
+
+// Single place deciding what is shown, shared by the template, the text version and the lint.
+function layoutSections(report: Report): Layout {
+  const sorted = [...(report.sections || [])].sort((a, b) => a.position - b.position);
+  const open: LaidSection[] = [];
+  const closed: Section[] = [];
+  let conclusion: Section | null = null;
+  for (const sec of sorted) {
+    if (!sec.is_public) { closed.push(sec); continue; }
+    if (isEmptySection(sec)) continue;
+    if (sec.is_conclusion && !conclusion) { conclusion = sec; continue; }
+    open.push({ sec, num: sectionNumber(open.length, sec.section_label) });
+  }
+  return { open, conclusion, closed };
+}
+
+interface LintIssue { level: "error" | "warn"; code: string; section: string | null; message: string }
+
+function lintReport(report: Report, lang: "ru" | "en"): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const add = (level: "error" | "warn", code: string, section: string | null, message: string) =>
+    issues.push({ level, code, section, message });
+  const layout = layoutSections(report);
+
+  if (!cleanText(report.title_own)) add("error", "empty_title", null, `Пустой заголовок отчёта (${lang})`);
+  const title = cleanText(report.title_own || report.title);
+  if (/\p{L}/u.test(title) && !/\p{Ll}/u.test(title)) add("warn", "title_all_caps", null, "Заголовок отчёта набран заглавными буквами");
+  if (hasGarbageMarker(title) || hasGarbageMarker(report.subtitle)) add("error", "caption_markers", null, "В заголовке или лиде отчёта есть служебный текст");
+  if (layout.open.length === 0 && !layout.conclusion) add("error", "no_sections", null, "Нет ни одной непустой открытой секции");
+
+  const checkSection = (sec: Section, id: string) => {
+    if (hasGarbageMarker(sec.headline) || hasGarbageMarker(sec.body)) {
+      add("error", "caption_markers", id, "В заголовке или тексте секции есть служебный текст");
+    }
+    if (cleanText(sec.body) && !cleanText(sec.headline)) add("warn", "missing_headline", id, "У секции есть текст, но нет заголовка");
+    if (cleanText(sec.body).length > BODY_MAX_LINT) add("warn", "body_too_long", id, `Текст секции длиннее ${BODY_MAX_LINT} символов`);
+    for (const ch of sec.charts || []) {
+      const cap = cleanText(ch.caption);
+      if (cap.length > CAPTION_MAX_LINT) add("error", "caption_too_long", id, `Подпись к графику длиннее ${CAPTION_MAX_LINT} символов (${cap.length})`);
+      if (hasGarbageMarker(ch.caption)) add("error", "caption_markers", id, "В подписи к графику есть служебный текст");
+      if (cap) {
+        const cyr = (cap.match(/[А-Яа-яЁё]/g) || []).length;
+        const letters = (cap.match(/\p{L}/gu) || []).length;
+        if (lang === "ru" && cyr === 0) add("error", "caption_wrong_lang", id, "В русской подписи нет кириллицы");
+        if (lang === "en" && letters > 0 && cyr / letters > 0.3) add("error", "caption_wrong_lang", id, "В английской подписи много кириллицы");
+      }
+      if (lang === "en" && !ch.url_en) add("warn", "chart_no_url_en", id, "У графика нет английской версии (url_en)");
+    }
+  };
+  for (const { sec, num } of layout.open) checkSection(sec, num);
+  if (layout.conclusion) checkSection(layout.conclusion, "conclusion");
+  for (const sec of layout.closed) {
+    // Closed sections only expose their title; the text is never sent.
+    if (hasGarbageMarker(sec.headline) || hasGarbageMarker(sec.section_label)) {
+      add("error", "caption_markers", "closed", "В названии закрытой секции есть служебный текст");
+    }
+  }
+  return issues;
+}
+
 function bodyToHtml(s: string): string {
   if (!s) return "";
   const escaped = escapeHtml(s);
   return escaped.replace(/\n\n+/g, "<br><br>").replace(/\n/g, "<br>");
 }
 
-function formatDate(dateStr: string, lang: "ru" | "en"): string {
+function formatDateLegacy(dateStr: string, lang: "ru" | "en"): string {
   const d = new Date(dateStr + (dateStr.includes("T") ? "" : "T00:00:00Z"));
   if (isNaN(d.getTime())) return dateStr;
   const day = d.getUTCDate();
@@ -119,7 +287,7 @@ function renderEmail(report: Report, lang: "ru" | "en", unsubToken: string): { h
   const isDaily = report.report_type !== "weekly";
   const headerLine = HEADERS_TEXT[isDaily ? "daily" : "weekly"][lang];
 
-  const dateLine = formatDate(report.report_date, lang);
+  const dateLine = formatDateLegacy(report.report_date, lang);
   const ctaUrl = `${SITE_HOST[lang]}/analytics-view.html?slug=${encodeURIComponent(report.slug)}`;
 
   let tags = (report.tags || []).filter(Boolean);
