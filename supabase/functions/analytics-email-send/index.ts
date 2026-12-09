@@ -1,4 +1,8 @@
-// analytics-email-send
+// analytics-email-send v14
+// v14: content lint gate. A real send is refused with 422 { ok:false, error:"content_lint", warnings }
+//      when the rendered email (RU or EN) has any lint issue of level "error"; override with
+//      ignore_lint:true. A test send (test_email) always goes out and returns the warnings.
+// v13: previous deployed version.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
@@ -19,7 +23,8 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-bot-secret",
 };
 
-interface RenderResult { html: string; subject: string; preheader: string; }
+interface LintIssue { level: "error" | "warn"; code: string; section: string | null; message: string; language?: "ru" | "en" }
+interface RenderResult { html: string; subject: string; preheader: string; warnings: LintIssue[]; }
 
 async function renderForLanguage(reportId: string, language: "ru" | "en", unsubToken: string): Promise<RenderResult> {
   const r = await fetch(RENDER_URL, {
@@ -33,7 +38,10 @@ async function renderForLanguage(reportId: string, language: "ru" | "en", unsubT
   if (!r.ok) throw new Error(`render failed: ${r.status} ${await r.text()}`);
   const j = await r.json();
   if (!j.ok) throw new Error(`render error: ${j.error}`);
-  return { html: j.html, subject: j.subject, preheader: j.preheader };
+  return {
+    html: j.html, subject: j.subject, preheader: j.preheader,
+    warnings: Array.isArray(j.warnings) ? j.warnings : [],
+  };
 }
 
 // ─── Shared opt-out contour (BelFed, 2026-09-01) ──────────────────
@@ -272,6 +280,7 @@ Deno.serve(async (req: Request) => {
       return new Response(JSON.stringify({
         ok: true, total: 1, sent: 1, skipped: 0, failed: 0,
         test: true, message_id: send.messageId,
+        warnings: rendered.warnings,
       }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
@@ -280,6 +289,29 @@ Deno.serve(async (req: Request) => {
         ok: true, total: 0, sent: 0, skipped: 0, failed: 0,
         note: "no audiences enabled",
       }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
+    // Content lint gate: render both languages before touching subscribers or Brevo.
+    // Any "error" blocks the whole send unless ignore_lint:true is passed explicitly.
+    const ignoreLint: boolean = body.ignore_lint === true;
+    const renderCache: Record<string, RenderResult> = {};
+    async function getRenderedFor(lang: "ru" | "en"): Promise<RenderResult> {
+      if (!renderCache[lang]) {
+        renderCache[lang] = await renderForLanguage(reportId, lang, "{{UNSUBSCRIBE_TOKEN}}");
+      }
+      return renderCache[lang];
+    }
+
+    const lintWarnings: LintIssue[] = [];
+    for (const l of ["ru", "en"] as const) {
+      const r = await getRenderedFor(l);
+      for (const w of r.warnings) lintWarnings.push({ ...w, language: l });
+    }
+    const lintHasErrors = lintWarnings.some((w) => w.level === "error");
+    if (lintHasErrors && !ignoreLint) {
+      return new Response(JSON.stringify({ ok: false, error: "content_lint", warnings: lintWarnings }), {
+        status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
     }
 
     const { data: subscribers, error: subErr } = await supabase
@@ -319,14 +351,6 @@ Deno.serve(async (req: Request) => {
       !alreadySet.has(s.id) && (s.bounce_count || 0) < 3 && !optedOutEmails.has(s.email) &&
       isSendableEmail(s.email)
     );
-
-    const renderCache: Record<string, RenderResult> = {};
-    async function getRenderedFor(lang: "ru" | "en"): Promise<RenderResult> {
-      if (!renderCache[lang]) {
-        renderCache[lang] = await renderForLanguage(reportId, lang, "{{UNSUBSCRIBE_TOKEN}}");
-      }
-      return renderCache[lang];
-    }
 
     let sent = 0, failed = 0, skipped = 0;
     const results: any[] = [];
@@ -400,6 +424,8 @@ Deno.serve(async (req: Request) => {
       sent, failed, skipped,
       audiences: Array.from(audiences),
       errors: results.slice(0, 10),
+      warnings: lintWarnings,
+      ...(lintHasErrors ? { lint_ignored: true } : {}),
     }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
   } catch (err) {
