@@ -96,15 +96,18 @@ interface Section {
   section_label: string;
   headline: string;
   body: string;
-  charts: { url: string; caption: string }[];
+  is_public: boolean;   // false: closed (members only) section, never rendered in full
+  is_linked: boolean;   // closed section has a linked_post_id
+  charts: { url: string; url_en: string; caption: string }[];
 }
 
 interface Report {
   id: string;
   slug: string;
   report_date: string;
-  report_type: "daily" | "weekly";
+  report_type: "daily" | "weekly" | "flash";
   title: string;
+  title_own: string;   // title in the requested language only (no fallback to the other language)
   subtitle: string;
   tags: string[];
   cover_image_url: string | null;
@@ -335,18 +338,19 @@ async function fetchReport(supabase: ReturnType<typeof createClient>, reportId: 
 
   const { data: secs, error: e2 } = await supabase
     .from("analytics_sections")
-    .select("position, is_conclusion, section_label_ru, section_label_en, headline_ru, headline_en, body_ru, body_en, chart_image_url, chart_caption_ru, chart_caption_en, chart_images")
+    .select("position, is_conclusion, section_label_ru, section_label_en, headline_ru, headline_en, body_ru, body_en, chart_image_url, chart_caption_ru, chart_caption_en, chart_images, is_public, linked_post_id")
     .eq("report_id", reportId)
     .order("position", { ascending: true });
   if (e2) return null;
 
   const sections: Section[] = (secs || []).map((s: any) => {
-    const charts: { url: string; caption: string }[] = [];
+    const charts: { url: string; url_en: string; caption: string }[] = [];
     if (Array.isArray(s.chart_images) && s.chart_images.length > 0) {
       for (const c of s.chart_images) {
         if (c && c.url) {
           charts.push({
             url: lang === "en" && c.url_en ? c.url_en : c.url,
+            url_en: c.url_en || "",
             caption: lang === "ru" ? (c.caption_ru || c.caption_en || "") : (c.caption_en || c.caption_ru || ""),
           });
         }
@@ -354,6 +358,7 @@ async function fetchReport(supabase: ReturnType<typeof createClient>, reportId: 
     } else if (s.chart_image_url) {
       charts.push({
         url: s.chart_image_url,
+        url_en: "",
         caption: lang === "ru" ? (s.chart_caption_ru || "") : (s.chart_caption_en || ""),
       });
     }
@@ -363,6 +368,8 @@ async function fetchReport(supabase: ReturnType<typeof createClient>, reportId: 
       section_label: lang === "ru" ? (s.section_label_ru || "") : (s.section_label_en || ""),
       headline:      lang === "ru" ? (s.headline_ru || "")      : (s.headline_en || ""),
       body:          lang === "ru" ? (s.body_ru || "")          : (s.body_en || ""),
+      is_public: s.is_public !== false,
+      is_linked: !!s.linked_post_id,
       charts,
     };
   });
@@ -371,8 +378,9 @@ async function fetchReport(supabase: ReturnType<typeof createClient>, reportId: 
     id: r.id,
     slug: r.slug,
     report_date: r.report_date,
-    report_type: (r.report_type === "weekly" ? "weekly" : "daily"),
+    report_type: (r.report_type === "weekly" ? "weekly" : r.report_type === "flash" ? "flash" : "daily"),
     title:    lang === "ru" ? (r.title_ru || r.title_en || "") : (r.title_en || r.title_ru || ""),
+    title_own: lang === "ru" ? (r.title_ru || "") : (r.title_en || ""),
     subtitle: lang === "ru" ? (r.subtitle_ru || "") : (r.subtitle_en || ""),
     tags: r.tags || [],
     cover_image_url: r[`cover_image_url_${lang}`] || r.cover_image_url || null,
