@@ -24,7 +24,7 @@ const corsHeaders = {
 };
 
 interface LintIssue { level: "error" | "warn"; code: string; section: string | null; message: string; language?: "ru" | "en" }
-interface RenderResult { html: string; subject: string; preheader: string; warnings: LintIssue[]; }
+interface RenderResult { html: string; subject: string; preheader: string; text: string; warnings: LintIssue[]; }
 
 async function renderForLanguage(reportId: string, language: "ru" | "en", unsubToken: string): Promise<RenderResult> {
   const r = await fetch(RENDER_URL, {
@@ -40,6 +40,7 @@ async function renderForLanguage(reportId: string, language: "ru" | "en", unsubT
   if (!j.ok) throw new Error(`render error: ${j.error}`);
   return {
     html: j.html, subject: j.subject, preheader: j.preheader,
+    text: typeof j.text === "string" ? j.text : "",
     warnings: Array.isArray(j.warnings) ? j.warnings : [],
   };
 }
@@ -171,6 +172,7 @@ async function sendViaBrevo(opts: {
   toName?: string;
   subject: string;
   html: string;
+  text?: string;
   tag?: string;
   lang?: "ru" | "en";
   unsubToken?: string | null;
@@ -186,6 +188,8 @@ async function sendViaBrevo(opts: {
     subject: opts.subject,
     htmlContent: opts.html,
   };
+  // Plain-text alternative (better deliverability).
+  if (opts.text) payload.textContent = opts.text;
   if (opts.tag) payload.tags = [opts.tag];
   const unsubHeaders = listUnsubHeaders(opts.lang ?? "ru", opts.unsubToken ?? null);
   if (Object.keys(unsubHeaders).length) payload.headers = unsubHeaders;
@@ -270,6 +274,7 @@ Deno.serve(async (req: Request) => {
         toEmail: testEmail,
         subject: `[TEST] ${rendered.subject}`,
         html: rendered.html,
+        text: rendered.text,
         tag: `test-${reportId.slice(0, 8)}`,
       });
       if (!send.ok) {
@@ -371,6 +376,7 @@ Deno.serve(async (req: Request) => {
             toEmail: sub.email,
             subject: base.subject,
             html: personalizedHtml,
+            text: base.text.replaceAll("{{UNSUBSCRIBE_TOKEN}}", encodeURIComponent(sub.unsubscribe_token)),
             tag: `report-${reportId.slice(0, 8)}-${sub.segment}`,
             lang,
             unsubToken: sub.unsubscribe_token,
