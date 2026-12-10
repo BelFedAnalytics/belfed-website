@@ -1,8 +1,14 @@
-// analytics-email-render v3
+// analytics-email-render v16
 // POST { report_id, language: 'ru'|'en', unsubscribe_token?: string }
-// → { ok, html, subject, preheader }
+// → { ok, html, subject, preheader, text, warnings }
 //
-// v3: added language switcher in footer (calls email-set-language).
+// v16: new design of the report email (digest layout, sans-serif body, section
+//      numbering by the template, closed sections as a teaser, no chart captions),
+//      content lint (warnings), plain-text version, working settings/unsubscribe links.
+// v3:  language switcher in footer (calls email-set-language).
+//
+// Everything lives in this single file on purpose: the repository tests load it
+// through typescript + vm with the import lines stripped.
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
@@ -10,56 +16,77 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
+// ─── Design tokens ────────────────────────────────────────────────
+const INK = "#0a0a0a";
+const PAPER = "#f5f2eb";
+const CARD = "#ffffff";
+const TEXT = "#1f1f1f";
+const MUTED = "#7a756a";
+const DISCLAIMER_COLOR = "#8a8578";
+const LINE = "#e4dfd3";
+const GREEN = "#3f6b4f";
+const GOLD = "#b8a060";
+const ON_DARK = "#f5f2eb";
+const ON_DARK_MUTED = "#b9b3a4";
+const ON_DARK_LINK = "#d8d2c4";
+const BTN2_BORDER = "#d9d3c5";
+const SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+const MONO = "'Courier New',Courier,monospace";
+
+// Digest mode: how many open sections are rendered in full (the rest go to
+// "Also in this issue"). 99 = full text of every open section.
+const FULL_SECTIONS = 1;
+
 const SITE_HOST = {
   ru: "https://belfed.ru",
   en: "https://belfed.com",
 } as const;
 
-const UNSUB_HOST = "https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/email-unsubscribe";
 const SWITCH_HOST = "https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/email-set-language";
-
-const HEADERS_TEXT = {
-  daily:  { ru: "ДНЕВНАЯ АНАЛИТИКА",      en: "DAILY ANALYTICS" },
-  weekly: { ru: "ЕЖЕНЕДЕЛЬНАЯ АНАЛИТИКА", en: "WEEKLY ANALYTICS" },
-} as const;
-
-const TAG_FALLBACKS = {
-  ru: { daily: "ЕЖЕДНЕВНО", weekly: "ЕЖЕНЕДЕЛЬНО" },
-  en: { daily: "DAILY",     weekly: "WEEKLY" },
-} as const;
+const TOKEN_PLACEHOLDER = "{{UNSUBSCRIBE_TOKEN}}";
 
 const TG_BOT_URL = "https://t.me/BelfedBot";
 
 const I18N = {
   ru: {
-    conclusion:        "// ГЛАВНЫЙ ВЫВОД",
-    cta_label:         "// ЧИТАТЬ В БРАУЗЕРЕ + ОБСУЖДЕНИЕ В TELEGRAM",
-    cta_button:        "ОТКРЫТЬ НА САЙТЕ →",
-    cta_button_tg:     "TELEGRAM →",
-    disclaimer_label:  "// DISCLAIMER",
+    rubric:            { weekly: "Еженедельная аналитика", daily: "Дневная аналитика", flash: "Срочный обзор" },
+    read_time:         (n: number) => `${n} мин чтения`,
+    read_on_site:      "Читать на сайте",
+    more_title:        "Ещё в выпуске",
+    conclusion:        "Главный вывод",
+    members_label:     "Для подписчиков",
+    members_link:      "Открыть разбор →",
+    btn_read:          "Читать полностью",
+    btn_tg:            "Открыть в Telegram",
     disclaimer_text:   "Материалы носят информационно-аналитический характер и не являются индивидуальной инвестиционной рекомендацией. BelFed не несёт ответственности за решения, принятые на основании этих данных. Прошлые результаты не гарантируют будущих.",
     footer_subscribed: "Вы получили это письмо, потому что подписаны на аналитику BelFed.",
-    footer_settings:   "НАСТРОЙКИ EMAIL",
-    footer_unsub:      "ОТПИСАТЬСЯ",
-    footer_tg:         "TELEGRAM-БОТ",
-    lang_switch_label: "ПОЛУЧАТЬ НА АНГЛИЙСКОМ",
+    footer_settings:   "Настройки писем",
+    footer_unsub:      "Отписаться",
+    lang_switch_label: "Получать на английском",
     lang_switch_to:    "en",
-    months: ["января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря"],
+    tg_channel:        "https://t.me/BelFedFreeRU",
+    site_label:        "belfed.ru",
+    subject_prefix:    "[BelFed]",
   },
   en: {
-    conclusion:        "// KEY TAKEAWAY",
-    cta_label:         "// READ IN BROWSER + DISCUSS ON TELEGRAM",
-    cta_button:        "OPEN ON SITE →",
-    cta_button_tg:     "TELEGRAM →",
-    disclaimer_label:  "// DISCLAIMER",
+    rubric:            { weekly: "Weekly Analytics", daily: "Daily Analytics", flash: "Flash Note" },
+    read_time:         (n: number) => `${n} min read`,
+    read_on_site:      "Read on the site",
+    more_title:        "Also in this issue",
+    conclusion:        "Key takeaway",
+    members_label:     "For members",
+    members_link:      "Open the analysis →",
+    btn_read:          "Read the full report",
+    btn_tg:            "Open in Telegram",
     disclaimer_text:   "This material is informational and analytical in nature and does not constitute individual investment advice. BelFed is not liable for decisions made based on this data. Past results do not guarantee future performance.",
     footer_subscribed: "You received this email because you are subscribed to BelFed Analytics.",
-    footer_settings:   "EMAIL SETTINGS",
-    footer_unsub:      "UNSUBSCRIBE",
-    footer_tg:         "TELEGRAM BOT",
-    lang_switch_label: "RECEIVE IN RUSSIAN",
+    footer_settings:   "Email settings",
+    footer_unsub:      "Unsubscribe",
+    lang_switch_label: "Receive in Russian",
     lang_switch_to:    "ru",
-    months: ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"],
+    tg_channel:        "https://t.me/BelFedFreeEN",
+    site_label:        "belfed.com",
+    subject_prefix:    "[BelFed Analytics]",
   },
 } as const;
 
@@ -72,22 +99,178 @@ function escapeHtml(s: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function bodyToHtml(s: string): string {
-  if (!s) return "";
-  const escaped = escapeHtml(s);
-  return escaped.replace(/\n\n+/g, "<br><br>").replace(/\n/g, "<br>");
+// Only http(s) URLs are allowed in href/src; anything else becomes "".
+function safeUrl(u: unknown): string {
+  const t = String(u ?? "").trim();
+  return /^https?:\/\//i.test(t) ? t : "";
 }
 
-function formatDate(dateStr: string, lang: "ru" | "en"): string {
-  const d = new Date(dateStr + (dateStr.includes("T") ? "" : "T00:00:00Z"));
-  if (isNaN(d.getTime())) return dateStr;
-  const day = d.getUTCDate();
-  const month = I18N[lang].months[d.getUTCMonth()];
-  const year = d.getUTCFullYear();
-  if (lang === "ru") {
-    return `// ${String(day).padStart(2, "0")} ${month.toUpperCase()} ${year}`;
+// ─── Pure helpers (no network, no database) ───────────────────────
+
+// Words that keep their capitals when displayTitle() lowercases an ALL CAPS title.
+const KEEP_UPPER = [
+  "S&P", "NVIDIA", "SMH", "BTC", "ETH", "ИИ", "США", "ВВП", "ФРС", "EPS", "ETF", "AI", "US", "GDP", "MSTR", "UNH", "NVDA",
+];
+
+// Strings that must never reach a subscriber (drafts, prompts, service labels).
+const GARBAGE_MARKERS = [
+  "Show me", "Give me the summary", "Translate the chart", "Headline ·", "Body ·",
+  "Заголовок ·", "Текст ·", "Хэштеги", "Лента / Timeline", "// CHART", "image.jpg",
+];
+
+const MONTHS_FULL = {
+  ru: ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"],
+  en: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+} as const;
+
+const CAPTION_MAX_ALT = 160;       // alt text limit
+const CAPTION_MAX_LINT = 200;      // caption_too_long threshold
+const BODY_MAX_LINT = 2500;        // body_too_long threshold
+const WORDS_PER_MINUTE = 180;
+
+// Trims the string and collapses runs of spaces (newlines are kept).
+function cleanText(s: unknown): string {
+  return String(s ?? "").replace(/[ \t\u00a0]+/g, " ").replace(/ ?\n ?/g, "\n").trim();
+}
+
+// Alt text for a chart: cleaned caption; if too long, cut after the closing
+// bracket that follows "Источник:" / "Source:", otherwise to the first 160 chars.
+function cleanCaption(s: unknown): string {
+  let t = cleanText(s).replace(/\s*\n\s*/g, " ");
+  if (t.length > CAPTION_MAX_ALT) {
+    const m = /(Источник|Source):/i.exec(t);
+    let cut = -1;
+    if (m) {
+      const close = t.indexOf(")", m.index);
+      if (close >= 0) cut = close + 1;
+    }
+    t = cut > 0 ? t.slice(0, cut) : t.slice(0, CAPTION_MAX_ALT);
+    if (t.length > CAPTION_MAX_ALT) t = t.slice(0, CAPTION_MAX_ALT);
+    t = t.trim();
   }
-  return `// ${month.toUpperCase()} ${String(day).padStart(2, "0")}, ${year}`;
+  return t;
+}
+
+function hasGarbageMarker(s: unknown): boolean {
+  const t = String(s ?? "").toLowerCase();
+  return GARBAGE_MARKERS.some(m => t.includes(m.toLowerCase()));
+}
+
+// ALL CAPS titles (longer than 12 chars) become "Sentence case", keeping KEEP_UPPER words.
+function displayTitle(s: unknown): string {
+  const t = cleanText(s);
+  if (t.length <= 12 || /\p{Ll}/u.test(t)) return t;
+  const out = t.split(/(\s+)/).map(tok => {
+    if (/^\s*$/.test(tok)) return tok;
+    const core = tok.replace(/^[^\p{L}\p{N}&]+|[^\p{L}\p{N}&]+$/gu, "");
+    return KEEP_UPPER.includes(core) ? tok : tok.toLowerCase();
+  }).join("");
+  return out.replace(/\p{L}/u, c => c.toUpperCase());
+}
+
+function countWords(s: string): number {
+  const m = String(s || "").match(/[\p{L}\p{N}]+/gu);
+  return m ? m.length : 0;
+}
+
+// Words in the lead and in all open sections divided by 180, rounded, minimum 1.
+function readingMinutes(report: Report): number {
+  let words = countWords(report.subtitle);
+  for (const sec of report.sections) {
+    if (!sec.is_public) continue;
+    words += countWords(sec.headline) + countWords(sec.body);
+  }
+  return Math.max(1, Math.round(words / WORDS_PER_MINUTE));
+}
+
+// RU "8 декабря 2026", EN "December 8, 2026".
+function formatDate(dateStr: string, lang: "ru" | "en"): string {
+  const d = new Date(dateStr + (String(dateStr).includes("T") ? "" : "T00:00:00Z"));
+  if (isNaN(d.getTime())) return String(dateStr || "");
+  const day = d.getUTCDate();
+  const month = MONTHS_FULL[lang][d.getUTCMonth()];
+  const year = d.getUTCFullYear();
+  return lang === "ru" ? `${day} ${month} ${year}` : `${month} ${day}, ${year}`;
+}
+
+// Two-digit ordinal among open sections; leftover text of the DB label (digits and
+// spaces removed) is appended: "03 · BTC".
+function sectionNumber(index: number, label?: string | null): string {
+  const num = String(index + 1).padStart(2, "0");
+  const rest = cleanText(String(label ?? "").replace(/[0-9]/g, ""))
+    .replace(/^[\s·.:;,\-–—\/|#_]+|[\s·.:;,\-–—\/|#_]+$/g, "");
+  return rest ? `${num} · ${rest}` : num;
+}
+
+// A section is empty when it has no headline, no text and no charts.
+function isEmptySection(sec: Section): boolean {
+  return !cleanText(sec.headline) && !cleanText(sec.body) && !(sec.charts && sec.charts.length > 0);
+}
+
+interface LaidSection { sec: Section; num: string }
+interface Layout {
+  open: LaidSection[];          // open, non-empty, non-conclusion sections in order
+  conclusion: Section | null;   // open, non-empty conclusion section
+  closed: Section[];            // is_public=false sections (teasers only)
+}
+
+// Single place deciding what is shown, shared by the template, the text version and the lint.
+function layoutSections(report: Report): Layout {
+  const sorted = [...(report.sections || [])].sort((a, b) => a.position - b.position);
+  const open: LaidSection[] = [];
+  const closed: Section[] = [];
+  let conclusion: Section | null = null;
+  for (const sec of sorted) {
+    if (!sec.is_public) { closed.push(sec); continue; }
+    if (isEmptySection(sec)) continue;
+    if (sec.is_conclusion && !conclusion) { conclusion = sec; continue; }
+    open.push({ sec, num: sectionNumber(open.length, sec.section_label) });
+  }
+  return { open, conclusion, closed };
+}
+
+interface LintIssue { level: "error" | "warn"; code: string; section: string | null; message: string }
+
+function lintReport(report: Report, lang: "ru" | "en"): LintIssue[] {
+  const issues: LintIssue[] = [];
+  const add = (level: "error" | "warn", code: string, section: string | null, message: string) =>
+    issues.push({ level, code, section, message });
+  const layout = layoutSections(report);
+
+  if (!cleanText(report.title_own)) add("error", "empty_title", null, `Пустой заголовок отчёта (${lang})`);
+  const title = cleanText(report.title_own || report.title);
+  if (/\p{L}/u.test(title) && !/\p{Ll}/u.test(title)) add("warn", "title_all_caps", null, "Заголовок отчёта набран заглавными буквами");
+  if (hasGarbageMarker(title) || hasGarbageMarker(report.subtitle)) add("error", "caption_markers", null, "В заголовке или лиде отчёта есть служебный текст");
+  if (layout.open.length === 0 && !layout.conclusion) add("error", "no_sections", null, "Нет ни одной непустой открытой секции");
+
+  const checkSection = (sec: Section, id: string) => {
+    if (hasGarbageMarker(sec.headline) || hasGarbageMarker(sec.body)) {
+      add("error", "caption_markers", id, "В заголовке или тексте секции есть служебный текст");
+    }
+    if (cleanText(sec.body) && !cleanText(sec.headline)) add("warn", "missing_headline", id, "У секции есть текст, но нет заголовка");
+    if (cleanText(sec.body).length > BODY_MAX_LINT) add("warn", "body_too_long", id, `Текст секции длиннее ${BODY_MAX_LINT} символов`);
+    for (const ch of sec.charts || []) {
+      const cap = cleanText(ch.caption);
+      if (cap.length > CAPTION_MAX_LINT) add("error", "caption_too_long", id, `Подпись к графику длиннее ${CAPTION_MAX_LINT} символов (${cap.length})`);
+      if (hasGarbageMarker(ch.caption)) add("error", "caption_markers", id, "В подписи к графику есть служебный текст");
+      if (cap) {
+        const cyr = (cap.match(/[А-Яа-яЁё]/g) || []).length;
+        const letters = (cap.match(/\p{L}/gu) || []).length;
+        if (lang === "ru" && cyr === 0) add("error", "caption_wrong_lang", id, "В русской подписи нет кириллицы");
+        if (lang === "en" && letters > 0 && cyr / letters > 0.3) add("error", "caption_wrong_lang", id, "В английской подписи много кириллицы");
+      }
+      if (lang === "en" && !ch.url_en) add("warn", "chart_no_url_en", id, "У графика нет английской версии (url_en)");
+    }
+  };
+  for (const { sec, num } of layout.open) checkSection(sec, num);
+  if (layout.conclusion) checkSection(layout.conclusion, "conclusion");
+  for (const sec of layout.closed) {
+    // Closed sections only expose their title; the text is never sent.
+    if (hasGarbageMarker(sec.headline) || hasGarbageMarker(sec.section_label)) {
+      add("error", "caption_markers", "closed", "В названии закрытой секции есть служебный текст");
+    }
+  }
+  return issues;
 }
 
 interface Section {
@@ -96,233 +279,300 @@ interface Section {
   section_label: string;
   headline: string;
   body: string;
-  charts: { url: string; caption: string }[];
+  is_public: boolean;   // false: closed (members only) section, never rendered in full
+  is_linked: boolean;   // closed section has a linked_post_id
+  charts: { url: string; url_en: string; caption: string }[];
 }
 
 interface Report {
   id: string;
   slug: string;
   report_date: string;
-  report_type: "daily" | "weekly";
+  report_type: "daily" | "weekly" | "flash";
   title: string;
+  title_own: string;   // title in the requested language only (no fallback to the other language)
   subtitle: string;
   tags: string[];
   cover_image_url: string | null;
   sections: Section[];
 }
 
-function renderEmail(report: Report, lang: "ru" | "en", unsubToken: string): { html: string; subject: string; preheader: string } {
-  const t = I18N[lang];
-  const isDaily = report.report_type !== "weekly";
-  const headerLine = HEADERS_TEXT[isDaily ? "daily" : "weekly"][lang];
+interface RenderOptions { fullSections?: number }
+interface RenderResult {
+  html: string;
+  subject: string;
+  preheader: string;
+  text: string;
+  warnings: LintIssue[];
+}
 
+// ─── Template building blocks ─────────────────────────────────────
+const rubricStyle = (color: string, size = 12) =>
+  `font-family:${MONO};font-size:${size}px;font-weight:bold;letter-spacing:2px;text-transform:uppercase;color:${color};`;
+
+function paragraphsHtml(body: string, size: number, lineHeight: number, color: string): string {
+  return cleanText(body)
+    .split(/\n\s*\n+/)
+    .map(x => x.trim())
+    .filter(Boolean)
+    .map(par =>
+      `<p style="margin:0 0 16px 0;font-family:${SANS};font-size:${size}px;line-height:${lineHeight};color:${color};">${escapeHtml(par).replace(/\n/g, "<br>")}</p>`)
+    .join("");
+}
+
+// Callout with a colored bar on the left (key takeaway and "for members").
+function calloutHtml(barColor: string, rubric: string, rubricColor: string, title: string, bodyHtml: string, linkHtml: string, padTop: number): string {
+  return `<tr><td class="bf-pad" style="padding:${padTop}px 40px 0 40px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${PAPER};"><tr>
+    <td width="4" bgcolor="${barColor}" style="background:${barColor};font-size:0;line-height:0;">&nbsp;</td>
+    <td style="padding:18px 20px 4px 20px;">
+      <div style="${rubricStyle(rubricColor, 11)}margin-bottom:6px;">${escapeHtml(rubric)}</div>
+      ${title ? `<div style="font-family:${SANS};font-size:16px;line-height:1.4;font-weight:700;color:${INK};margin-bottom:10px;">${escapeHtml(title)}</div>` : ""}
+      ${bodyHtml}${linkHtml}
+    </td>
+  </tr></table>
+</td></tr>`;
+}
+
+function imgHtml(url: string, width: number, alt: string, border: boolean): string {
+  return `<img src="${escapeHtml(url)}" width="${width}" alt="${escapeHtml(alt)}" style="width:100%;max-width:${width}px;height:auto;display:block;box-sizing:border-box;${border ? `border:1px solid ${LINE};` : ""}">`;
+}
+
+// First sentence / first 100 chars of the body, used when a section has no headline.
+function fallbackHeadline(sec: Section): string {
+  const t = cleanText(sec.body).replace(/\s+/g, " ");
+  if (!t) return "";
+  const m = /^(.{20,100}?[.!?])(\s|$)/.exec(t);
+  if (m) return m[1];
+  return t.length > 100 ? t.slice(0, 100).trim() + "…" : t;
+}
+
+function renderText(report: Report, lang: "ru" | "en", layout: Layout, ctaUrl: string, unsubUrl: string): string {
+  const t = I18N[lang];
+  const rubric = t.rubric[report.report_type];
+  const lines: string[] = [];
+  lines.push(displayTitle(report.title));
+  lines.push(`${rubric}, ${formatDate(report.report_date, lang)}`);
+  lines.push("");
+  const lead = cleanText(report.subtitle);
+  if (lead) { lines.push(lead); lines.push(""); }
+  for (const { sec, num } of layout.open) {
+    const h = cleanText(sec.headline) || fallbackHeadline(sec);
+    if (h) lines.push(`${num}. ${h}`);
+  }
+  if (layout.conclusion) {
+    const h = cleanText(layout.conclusion.headline) || fallbackHeadline(layout.conclusion);
+    lines.push(`${t.conclusion}: ${h}`);
+  }
+  lines.push("");
+  lines.push(`${t.btn_read}: ${ctaUrl}`);
+  lines.push("");
+  lines.push(t.disclaimer_text);
+  lines.push("");
+  lines.push("--");
+  lines.push(t.footer_subscribed);
+  lines.push(`${t.footer_unsub}: ${unsubUrl}`);
+  return lines.join("\n");
+}
+
+function renderEmail(report: Report, lang: "ru" | "en", unsubToken: string, opts: RenderOptions = {}): RenderResult {
+  const t = I18N[lang];
+  const fullN = Math.max(1, opts.fullSections ?? FULL_SECTIONS);
+  const layout = layoutSections(report);
+  const full = layout.open.slice(0, fullN);
+  const rest = layout.open.slice(fullN);
+
+  const title = displayTitle(report.title);
+  const rubric = t.rubric[report.report_type];
   const dateLine = formatDate(report.report_date, lang);
   const ctaUrl = `${SITE_HOST[lang]}/analytics-view.html?slug=${encodeURIComponent(report.slug)}`;
+  const ctaAttr = escapeHtml(ctaUrl);
+  const coverUrl = safeUrl(report.cover_image_url);
 
-  let tags = (report.tags || []).filter(Boolean);
-  if (tags.length === 0) {
-    tags = [TAG_FALLBACKS[lang][isDaily ? "daily" : "weekly"]];
-  }
-  const tagsHtml = tags
-    .slice(0, 6)
-    .map(tag => `<span style="display:inline-block;font-size:10px;letter-spacing:1px;padding:3px 9px;background:#fff;border:1px solid #000;text-transform:uppercase;margin-right:4px;margin-bottom:4px;font-family:'Courier New',Courier,monospace;">${escapeHtml(tag)}</span>`)
-    .join("");
+  // Links in the footer. The placeholder is substituted per recipient by analytics-email-send.
+  const tokenPart = (!unsubToken || unsubToken === TOKEN_PLACEHOLDER) ? TOKEN_PLACEHOLDER : encodeURIComponent(unsubToken);
+  const unsubUrl = `${SITE_HOST[lang]}/unsubscribe.html?token=${tokenPart}`;
+  const switchUrl = `${SWITCH_HOST}?token=${tokenPart}&lang=${t.lang_switch_to}`;
+  const settingsUrl = `${SITE_HOST[lang]}/members.html#email`;
 
-  const subtitleHtml = (report.subtitle || "")
-    .split(/\n\n+/)
-    .filter(p => p.trim())
-    .map(p => `<div style="font-size:15px;line-height:1.65;margin-bottom:14px;color:#000;font-family:'Courier New',Courier,monospace;">${bodyToHtml(p)}</div>`)
-    .join("");
+  const subject = `${t.subject_prefix} ${title}`;
+  const preheader = (report.subtitle || "").replace(/\s+/g, " ").trim().slice(0, 150);
 
-  const coverHtml = report.cover_image_url
-    ? `<tr><td style="padding:18px 28px 0 28px;">
-         <img src="${escapeHtml(report.cover_image_url)}" alt="" width="544" style="width:100%;max-width:544px;height:auto;display:block;border:1px solid #000;">
-       </td></tr>`
+  // 1. Header strip
+  const headerHtml = coverUrl
+    ? `<tr><td class="bf-pad" bgcolor="${INK}" style="background:${INK};padding:14px 40px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td valign="middle" style="${rubricStyle(ON_DARK)}">${escapeHtml(rubric)}</td>
+    <td valign="middle" align="right" style="font-family:${SANS};font-size:13px;line-height:1.4;color:${ON_DARK_MUTED};">${escapeHtml(dateLine)}</td>
+  </tr></table>
+</td></tr>`
+    : `<tr><td class="bf-pad" bgcolor="${INK}" style="background:${INK};padding:14px 40px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+    <td valign="middle" style="font-family:${MONO};font-size:15px;font-weight:bold;color:${ON_DARK};">BELFED_<span style="font-size:10px;font-weight:normal;letter-spacing:3px;color:${ON_DARK_MUTED};">&nbsp;&nbsp;ANALYTICS</span></td>
+    <td valign="middle" align="right" style="font-family:${SANS};font-size:13px;line-height:1.5;color:${ON_DARK_MUTED};"><span style="${rubricStyle(ON_DARK, 11)}">${escapeHtml(rubric)}</span><br>${escapeHtml(dateLine)}</td>
+  </tr></table>
+</td></tr>`;
+
+  // 2. Cover
+  const coverHtml = coverUrl
+    ? `<tr><td bgcolor="${INK}" style="background:${INK};"><a href="${ctaAttr}">${imgHtml(coverUrl, 600, title, false)}</a></td></tr>`
     : "";
 
-  const normalSections = report.sections.filter(s => !s.is_conclusion).sort((a, b) => a.position - b.position);
-  const conclusionSection = report.sections.find(s => s.is_conclusion);
+  // 3. Title + meta
+  const titleHtml = `<tr><td class="bf-pad" align="center" style="padding:36px 40px 0 40px;">
+  ${title ? `<h1 class="bf-h1" style="margin:0 0 12px 0;font-family:${SANS};font-size:28px;line-height:1.25;font-weight:700;color:${INK};">${escapeHtml(title)}</h1>` : ""}
+  <div style="font-family:${SANS};font-size:13px;line-height:1.5;color:${MUTED};">${escapeHtml(t.read_time(readingMinutes(report)))} &nbsp;·&nbsp; <a href="${ctaAttr}" style="color:${MUTED};text-decoration:underline;">${escapeHtml(t.read_on_site)}</a></div>
+</td></tr>`;
 
-  const sectionsHtml = normalSections.map((sec, idx) => {
-    const num = String(idx + 1).padStart(2, "0");
-    const label = sec.section_label && sec.section_label.trim() ? escapeHtml(sec.section_label) : num;
+  // 4. Lead
+  const leadParas = paragraphsHtml(report.subtitle || "", 16, 1.65, TEXT);
+  const leadHtml = leadParas
+    ? `<tr><td class="bf-pad" style="padding:28px 40px 0 40px;">${leadParas}</td></tr>
+<tr><td class="bf-pad" style="padding:12px 40px 0 40px;"><div style="border-top:1px solid ${LINE};font-size:0;line-height:0;">&nbsp;</div></td></tr>`
+    : "";
 
-    const chartsHtml = (sec.charts || []).map(ch => `
-      <tr><td style="padding:18px 28px 0 28px;">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #000;background:#fff;">
-          <tr><td>
-            <img src="${escapeHtml(ch.url)}" alt="" width="544" style="width:100%;max-width:544px;height:auto;display:block;">
-          </td></tr>
-          ${ch.caption ? `<tr><td style="font-size:11px;padding:10px 14px;border-top:1px dashed #999;color:#666;letter-spacing:1px;font-style:italic;font-family:'Courier New',Courier,monospace;">${escapeHtml(ch.caption)}</td></tr>` : ""}
-        </table>
-      </td></tr>
-    `).join("");
+  // 5. Full sections
+  const altFor = (caption: string, sec: Section): string => {
+    for (const cand of [cleanCaption(caption), cleanCaption(sec.headline), title]) {
+      if (cand && !hasGarbageMarker(cand)) return cand.slice(0, CAPTION_MAX_ALT);
+    }
+    return "";
+  };
+  const fullHtml = full.map(({ sec, num }, idx) => {
+    const headline = cleanText(sec.headline);
+    const charts = (sec.charts || []).filter(ch => safeUrl(ch.url));
+    const textRow = `<tr><td class="bf-pad" style="padding:${idx === 0 ? 28 : 44}px 40px 0 40px;">
+  <div style="${rubricStyle(GREEN).replace("text-transform:uppercase;", "")}margin-bottom:8px;">${escapeHtml(num)}</div>
+  ${headline ? `<h2 style="margin:0 0 14px 0;font-family:${SANS};font-size:21px;line-height:1.35;font-weight:700;color:${INK};">${escapeHtml(headline)}</h2>` : ""}
+  ${paragraphsHtml(sec.body || "", 15, 1.7, TEXT)}
+</td></tr>`;
+    const chartRows = charts.map((ch, i) =>
+      `<tr><td class="bf-pad" style="padding:${i === 0 ? 4 : 12}px 40px 0 40px;"><a href="${ctaAttr}">${imgHtml(safeUrl(ch.url), 518, altFor(ch.caption, sec), true)}</a></td></tr>`
+    ).join("\n");
+    return textRow + (chartRows ? "\n" + chartRows : "");
+  }).join("\n");
 
-    return `
-      <tr>
-        <td style="padding:${idx === 0 ? "32px" : "42px"} 28px 0 28px;">
-          <div style="font-size:10px;letter-spacing:3px;font-weight:bold;color:#999;margin-bottom:10px;text-transform:uppercase;font-family:'Courier New',Courier,monospace;">
-            ${label}
-          </div>
-          <h2 style="font-size:20px;letter-spacing:1px;font-weight:bold;line-height:1.4;margin:0 0 16px 0;color:#000;font-family:'Courier New',Courier,monospace;">
-            ${escapeHtml(sec.headline || "")}
-          </h2>
-          <div style="font-size:14px;line-height:1.75;color:#000;font-family:'Courier New',Courier,monospace;">
-            ${bodyToHtml(sec.body || "")}
-          </div>
-        </td>
-      </tr>
-      ${chartsHtml}
-    `;
-  }).join("");
+  // 5a. Key takeaway
+  const conclusionHtml = layout.conclusion
+    ? calloutHtml(GREEN, t.conclusion, GREEN, cleanText(layout.conclusion.headline), paragraphsHtml(layout.conclusion.body || "", 15, 1.7, TEXT), "", 36)
+    : "";
 
-  const conclusionHtml = conclusionSection ? `
-    <tr>
-      <td style="padding:42px 28px 0 28px;">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#fff;border:1px solid #000;">
-          <tr>
-            <td style="padding:22px 24px;">
-              <div style="font-size:10px;letter-spacing:3px;font-weight:bold;color:#000;margin-bottom:14px;text-transform:uppercase;font-family:'Courier New',Courier,monospace;">
-                ${t.conclusion}
-              </div>
-              ${conclusionSection.headline ? `<h3 style="font-size:16px;letter-spacing:1px;font-weight:bold;line-height:1.4;margin:0 0 12px 0;color:#000;font-family:'Courier New',Courier,monospace;">${escapeHtml(conclusionSection.headline)}</h3>` : ""}
-              <div style="font-size:14px;line-height:1.75;color:#000;font-family:'Courier New',Courier,monospace;">
-                ${bodyToHtml(conclusionSection.body || "")}
-              </div>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  ` : "";
+  // 6. Also in this issue
+  const restHtml = rest.length === 0 ? "" : `<tr><td class="bf-pad" style="padding:36px 40px 0 40px;">
+  <div style="${rubricStyle(MUTED)}margin-bottom:6px;">${escapeHtml(t.more_title)}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+${rest.map(({ sec, num }, i) => {
+    const last = i === rest.length - 1;
+    const border = last ? "" : `border-bottom:1px solid ${LINE};`;
+    const h = cleanText(sec.headline) || fallbackHeadline(sec);
+    return `<tr>
+<td width="40" valign="top" style="padding:13px 6px 13px 0;${border}font-family:${MONO};font-size:13px;font-weight:bold;color:${GREEN};white-space:nowrap;">${escapeHtml(num.split(" · ")[0])}</td>
+<td valign="top" style="padding:12px 0;${border}font-family:${SANS};font-size:15px;line-height:1.45;color:${INK};"><a href="${ctaAttr}" style="color:${INK};text-decoration:none;">${escapeHtml(h)}</a></td>
+</tr>`;
+  }).join("\n")}
+  </table>
+</td></tr>`;
 
-  const tokenEnc = encodeURIComponent(unsubToken || "{{UNSUBSCRIBE_TOKEN}}");
-  const unsubUrl = `${UNSUB_HOST}?token=${tokenEnc}`;
-  const switchUrl = `${SWITCH_HOST}?token=${tokenEnc}&lang=${t.lang_switch_to}`;
-  const settingsUrl = `${SITE_HOST[lang]}/account.html`;
+  // 7. For members (closed sections)
+  let teaserIdx = 0;
+  const teasersHtml = layout.closed.map(sec => {
+    const label = cleanText(sec.headline) || cleanText(sec.section_label);
+    if (!label || !/\p{L}/u.test(label)) return "";
+    const link = `<div style="padding:0 0 14px 0;"><a href="${ctaAttr}" style="font-family:${SANS};font-size:14px;color:${INK};text-decoration:underline;">${escapeHtml(t.members_link)}</a></div>`;
+    return calloutHtml(GOLD, t.members_label, MUTED, label, "", link, teaserIdx++ === 0 ? 28 : 12);
+  }).filter(Boolean).join("\n");
 
-  const subjectPrefix = lang === "ru" ? "[BelFed]" : "[BelFed Analytics]";
-  const subject = `${subjectPrefix} ${report.title}`;
-  const preheaderRaw = (report.subtitle || "").replace(/\s+/g, " ").trim().slice(0, 150);
-  const preheader = preheaderRaw;
+  // 8. Buttons
+  const btnFont = `font-family:${SANS};font-size:15px;font-weight:700;text-decoration:none;display:block;padding:13px 28px;`;
+  const buttonsHtml = `<tr><td class="bf-pad" align="center" style="padding:32px 40px 0 40px;">
+  <table role="presentation" class="bf-btns" cellpadding="0" cellspacing="0" border="0" align="center" style="border-collapse:separate;"><tr>
+    <td class="bf-btn-cell" align="center" bgcolor="${INK}" style="background:${INK};border:1px solid ${INK};border-radius:4px;"><a href="${ctaAttr}" style="${btnFont}color:#ffffff;">${escapeHtml(t.btn_read)}</a></td>
+    <td class="bf-btn-gap" width="12" style="font-size:0;line-height:0;">&nbsp;</td>
+    <td class="bf-btn-cell" align="center" bgcolor="${PAPER}" style="background:${PAPER};border:1px solid ${BTN2_BORDER};border-radius:4px;"><a href="${TG_BOT_URL}" style="${btnFont}color:${INK};">${escapeHtml(t.btn_tg)}</a></td>
+  </tr></table>
+</td></tr>`;
+
+  // 9. Disclaimer
+  const disclaimerHtml = `<tr><td class="bf-pad" style="padding:28px 40px 32px 40px;">
+  <div style="font-family:${SANS};font-size:12px;line-height:1.6;color:${DISCLAIMER_COLOR};">${escapeHtml(t.disclaimer_text)}</div>
+</td></tr>`;
+
+  // 10. Footer
+  const dot = ` &nbsp;·&nbsp; `;
+  const fl = (href: string, label: string, color: string, underline: boolean) =>
+    `<a href="${escapeHtml(href)}" style="color:${color};text-decoration:${underline ? "underline" : "none"};">${escapeHtml(label)}</a>`;
+  const footerHtml = `<tr><td class="bf-pad" align="center" bgcolor="${INK}" style="background:${INK};padding:30px 40px;">
+  <div style="font-family:${MONO};font-size:15px;font-weight:bold;color:${ON_DARK};margin-bottom:14px;">BELFED_<span style="font-size:10px;font-weight:normal;letter-spacing:3px;color:${ON_DARK_MUTED};">&nbsp;&nbsp;ANALYTICS</span></div>
+  <div style="font-family:${SANS};font-size:13px;line-height:1.6;color:${ON_DARK};margin-bottom:16px;">
+    ${fl(t.tg_channel, "Telegram", ON_DARK, false)}${dot}${fl("https://x.com/art_the_trader", "X", ON_DARK, false)}${dot}${fl("https://www.tradingview.com/u/BelFed_Analytics/", "TradingView", ON_DARK, false)}${dot}${fl(SITE_HOST[lang], t.site_label, ON_DARK, false)}
+  </div>
+  <div style="font-family:${SANS};font-size:12px;line-height:1.7;color:${ON_DARK_MUTED};">
+    ${escapeHtml(t.footer_subscribed)}<br>
+    ${fl(switchUrl, t.lang_switch_label, ON_DARK_LINK, true)}${dot}${fl(settingsUrl, t.footer_settings, ON_DARK_LINK, true)}${dot}${fl(unsubUrl, t.footer_unsub, ON_DARK_LINK, true)}<br>
+    © ${new Date().getUTCFullYear()} BelFed Analytics
+  </div>
+</td></tr>`;
 
   const html = `<!DOCTYPE html>
 <html lang="${lang}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light only">
+<meta name="supported-color-schemes" content="light only">
 <title>${escapeHtml(subject)}</title>
 <style>
-  body { margin: 0; padding: 0; background: #ddd5c4; }
-  table { border-collapse: collapse; }
-  img { border: 0; outline: none; display: block; max-width: 100%; }
-  a { color: inherit; }
-  @media only screen and (max-width: 620px) {
-    .belfed-content { width: 100% !important; }
-    .belfed-pad { padding-left: 18px !important; padding-right: 18px !important; }
+  body { margin:0; padding:0; background:${PAPER}; }
+  table { border-collapse:collapse; }
+  img { border:0; outline:none; display:block; max-width:100%; height:auto; }
+  @media only screen and (max-width:620px) {
+    .bf-outer { padding:0 !important; }
+    .bf-card { width:100% !important; border-left:0 !important; border-right:0 !important; }
+    .bf-pad { padding-left:20px !important; padding-right:20px !important; }
+    .bf-h1 { font-size:24px !important; }
+    .bf-btns { width:100% !important; }
+    .bf-btn-cell { display:block !important; width:auto !important; margin-bottom:10px !important; }
+    .bf-btn-gap { display:none !important; }
   }
 </style>
 </head>
-<body style="margin:0;padding:0;background:#ddd5c4;font-family:'Courier New',Courier,monospace;">
-<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:#ddd5c4;">${escapeHtml(preheader)}</div>
+<body style="margin:0;padding:0;background:${PAPER};">
+<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:${PAPER};">${escapeHtml(preheader)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${PAPER};">
+<tr><td align="center" class="bf-outer" style="padding:24px 12px;">
+<table role="presentation" width="600" class="bf-card" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:${CARD};border:1px solid ${LINE};">
 
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#ddd5c4;padding:24px 12px;">
-  <tr>
-    <td align="center">
-      <table role="presentation" width="600" class="belfed-content" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;width:100%;background:#f5f2eb;color:#000;">
+<!-- 1. header -->
+${headerHtml}
+<!-- 2. cover -->
+${coverHtml}
+<!-- 3. title and meta -->
+${titleHtml}
+<!-- 4. lead -->
+${leadHtml}
+<!-- 5. full sections -->
+${fullHtml}
+<!-- 5a. key takeaway -->
+${conclusionHtml}
+<!-- 6. also in this issue -->
+${restHtml}
+<!-- 7. for members -->
+${teasersHtml}
+<!-- 8. buttons -->
+${buttonsHtml}
+<!-- 9. disclaimer -->
+${disclaimerHtml}
+<!-- 10. footer -->
+${footerHtml}
 
-        <tr>
-          <td class="belfed-pad" style="padding:28px 28px 14px 28px;border-bottom:1px solid #000;text-align:center;">
-            <div style="font-size:14px;letter-spacing:4px;font-weight:bold;margin-bottom:8px;font-family:'Courier New',Courier,monospace;">— BELFED_ —</div>
-            <div style="font-size:18px;letter-spacing:3px;font-weight:bold;font-family:'Courier New',Courier,monospace;">— BELFED ANALYTICS —</div>
-          </td>
-        </tr>
-
-        <tr>
-          <td class="belfed-pad" style="padding:14px 28px 0 28px;text-align:center;">
-            <div style="font-size:13px;letter-spacing:3px;color:#000;font-weight:bold;text-transform:uppercase;font-family:'Courier New',Courier,monospace;">${headerLine}</div>
-          </td>
-        </tr>
-
-        <tr>
-          <td class="belfed-pad" style="padding:14px 28px 0 28px;">
-            <div style="font-size:11px;letter-spacing:2px;color:#555;text-transform:uppercase;font-family:'Courier New',Courier,monospace;">${escapeHtml(dateLine)}</div>
-          </td>
-        </tr>
-
-        <tr>
-          <td class="belfed-pad" style="padding:14px 28px 0 28px;">
-            <h1 style="font-size:24px;letter-spacing:2px;font-weight:bold;line-height:1.3;margin:0 0 14px 0;text-transform:uppercase;font-family:'Courier New',Courier,monospace;color:#000;">
-              ${escapeHtml(report.title)}
-            </h1>
-            ${subtitleHtml}
-            <div style="margin-bottom:24px;margin-top:4px;">${tagsHtml}</div>
-          </td>
-        </tr>
-
-        ${coverHtml}
-
-        <tr><td class="belfed-pad" style="padding:0 28px;"><div style="border-top:1px dashed #999;"></div></td></tr>
-
-        ${sectionsHtml}
-
-        ${conclusionHtml}
-
-        <tr>
-          <td class="belfed-pad" style="padding:42px 28px 0 28px;">
-            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px dashed #000;background:#fff;">
-              <tr>
-                <td align="center" style="padding:22px 18px;">
-                  <div style="font-size:12px;letter-spacing:2px;color:#000;margin-bottom:16px;font-family:'Courier New',Courier,monospace;">
-                    ${t.cta_label}
-                  </div>
-                  <a href="${escapeHtml(ctaUrl)}" style="display:inline-block;padding:10px 22px;background:#000;color:#f5f2eb;text-decoration:none;font-size:12px;letter-spacing:2px;font-family:'Courier New',Courier,monospace;font-weight:bold;margin:0 4px 8px 4px;">
-                    ${t.cta_button}
-                  </a>
-                  <a href="${TG_BOT_URL}" style="display:inline-block;padding:10px 22px;background:#f5f2eb;color:#000;text-decoration:none;font-size:12px;letter-spacing:2px;font-family:'Courier New',Courier,monospace;font-weight:bold;border:1px solid #000;margin:0 4px 8px 4px;">
-                    ${t.cta_button_tg}
-                  </a>
-                </td>
-              </tr>
-            </table>
-          </td>
-        </tr>
-
-        <tr>
-          <td class="belfed-pad" style="padding:32px 28px 0 28px;">
-            <div style="padding:18px 20px;border:1px dashed #999;background:#fff;font-size:11px;line-height:1.7;color:#444;font-family:'Courier New',Courier,monospace;">
-              <b style="letter-spacing:2px;color:#000;">${t.disclaimer_label}</b><br>
-              ${escapeHtml(t.disclaimer_text)}
-            </div>
-          </td>
-        </tr>
-
-        <tr>
-          <td class="belfed-pad" style="padding:32px 28px 32px 28px;border-top:1px solid #000;">
-            <div style="font-size:11px;letter-spacing:2px;color:#000;text-align:center;text-transform:uppercase;margin-bottom:14px;font-family:'Courier New',Courier,monospace;">— BELFED_ANALYTICS —</div>
-            <div style="font-size:10px;line-height:1.7;color:#777;text-align:center;font-family:'Courier New',Courier,monospace;letter-spacing:1px;">
-              ${escapeHtml(t.footer_subscribed)}<br>
-              <a href="${escapeHtml(switchUrl)}" style="color:#000;text-decoration:underline;">${t.lang_switch_label}</a>
-              <br><br>
-              <a href="${escapeHtml(settingsUrl)}" style="color:#000;text-decoration:underline;">${t.footer_settings}</a>
-              ·
-              <a href="${TG_BOT_URL}" style="color:#000;text-decoration:underline;">${t.footer_tg}</a>
-              ·
-              <a href="${escapeHtml(unsubUrl)}" style="color:#000;text-decoration:underline;">${t.footer_unsub}</a>
-              <br><br>
-              © ${new Date().getUTCFullYear()} BelFed Analytics
-            </div>
-          </td>
-        </tr>
-
-      </table>
-    </td>
-  </tr>
+</table>
+</td></tr>
 </table>
 </body>
 </html>`;
 
-  return { html, subject, preheader };
+  const text = renderText(report, lang, layout, ctaUrl, unsubUrl);
+  return { html, subject, preheader, text, warnings: lintReport(report, lang) };
 }
 
 async function fetchReport(supabase: ReturnType<typeof createClient>, reportId: string, lang: "ru" | "en"): Promise<Report | null> {
@@ -335,18 +585,19 @@ async function fetchReport(supabase: ReturnType<typeof createClient>, reportId: 
 
   const { data: secs, error: e2 } = await supabase
     .from("analytics_sections")
-    .select("position, is_conclusion, section_label_ru, section_label_en, headline_ru, headline_en, body_ru, body_en, chart_image_url, chart_caption_ru, chart_caption_en, chart_images")
+    .select("position, is_conclusion, section_label_ru, section_label_en, headline_ru, headline_en, body_ru, body_en, chart_image_url, chart_caption_ru, chart_caption_en, chart_images, is_public, linked_post_id")
     .eq("report_id", reportId)
     .order("position", { ascending: true });
   if (e2) return null;
 
   const sections: Section[] = (secs || []).map((s: any) => {
-    const charts: { url: string; caption: string }[] = [];
+    const charts: { url: string; url_en: string; caption: string }[] = [];
     if (Array.isArray(s.chart_images) && s.chart_images.length > 0) {
       for (const c of s.chart_images) {
         if (c && c.url) {
           charts.push({
             url: lang === "en" && c.url_en ? c.url_en : c.url,
+            url_en: c.url_en || "",
             caption: lang === "ru" ? (c.caption_ru || c.caption_en || "") : (c.caption_en || c.caption_ru || ""),
           });
         }
@@ -354,6 +605,7 @@ async function fetchReport(supabase: ReturnType<typeof createClient>, reportId: 
     } else if (s.chart_image_url) {
       charts.push({
         url: s.chart_image_url,
+        url_en: "",
         caption: lang === "ru" ? (s.chart_caption_ru || "") : (s.chart_caption_en || ""),
       });
     }
@@ -363,6 +615,8 @@ async function fetchReport(supabase: ReturnType<typeof createClient>, reportId: 
       section_label: lang === "ru" ? (s.section_label_ru || "") : (s.section_label_en || ""),
       headline:      lang === "ru" ? (s.headline_ru || "")      : (s.headline_en || ""),
       body:          lang === "ru" ? (s.body_ru || "")          : (s.body_en || ""),
+      is_public: s.is_public !== false,
+      is_linked: !!s.linked_post_id,
       charts,
     };
   });
@@ -371,8 +625,9 @@ async function fetchReport(supabase: ReturnType<typeof createClient>, reportId: 
     id: r.id,
     slug: r.slug,
     report_date: r.report_date,
-    report_type: (r.report_type === "weekly" ? "weekly" : "daily"),
+    report_type: (r.report_type === "weekly" ? "weekly" : r.report_type === "flash" ? "flash" : "daily"),
     title:    lang === "ru" ? (r.title_ru || r.title_en || "") : (r.title_en || r.title_ru || ""),
+    title_own: lang === "ru" ? (r.title_ru || "") : (r.title_en || ""),
     subtitle: lang === "ru" ? (r.subtitle_ru || "") : (r.subtitle_en || ""),
     tags: r.tags || [],
     cover_image_url: r[`cover_image_url_${lang}`] || r.cover_image_url || null,
@@ -411,9 +666,9 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    const { html, subject, preheader } = renderEmail(report, language, unsubToken);
+    const { html, subject, preheader, text, warnings } = renderEmail(report, language, unsubToken);
 
-    return new Response(JSON.stringify({ ok: true, html, subject, preheader }), {
+    return new Response(JSON.stringify({ ok: true, html, subject, preheader, text, warnings }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (err) {
