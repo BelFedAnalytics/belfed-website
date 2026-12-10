@@ -1,3 +1,9 @@
+// analytics-publish v48 (2026-12-10): test sends have no side effects.
+//   - Incident: test_mode sent the series to the owner's private chat but then still wrote the
+//     test message ids into tg_message_ids_*, set status=published/published_at and queued the
+//     premium email (email_send_to_premium, email_send_at). A test of a draft published it.
+//   - test_mode now touches nothing in the database: no publish lock, no message ids, no status,
+//     no email flags. It only sends the series to the analytics_test chat and returns results.
 // analytics-publish v47 (2026-12-10): one notification per report.
 //   - Only the cover follows body.silent (default: with sound). Every later message of the same
 //     report (link-block reply, navigator, sections, albums, tails, articles) is sent with
@@ -808,12 +814,14 @@ Deno.serve(async (req) => {
   // used to run to completion and the reader got the whole series twice. The update
   // below succeeds for exactly one caller; the loser exits with 409. A stale lock
   // older than LOCK_TTL_MS is reclaimed so a crashed run cannot block publishing.
+  // v48: test sends never touch the database (no lock, ids, status or email flags).
+  const noDbWrites = !!body.dry_run || !!body.test_mode;
   const releaseLock = async () => {
-    if (body.dry_run) return;
+    if (noDbWrites) return;
     const { error } = await supa.from("analytics_reports").update({ tg_publish_lock: null }).eq("id", body.report_id);
     if (error) console.error("[analytics-publish v37] lock release failed:", error.message);
   };
-  if (!body.dry_run) {
+  if (!noDbWrites) {
     const cutoff = new Date(Date.now() - LOCK_TTL_MS).toISOString();
     const { data: claimed, error: lockErr } = await supa
       .from("analytics_reports")
@@ -1031,7 +1039,7 @@ Deno.serve(async (req) => {
   if (body.test_mode) { for (const lang of langs) await publishLang(lang); }
   else await Promise.all(langs.map((lang: string) => publishLang(lang)));
 
-  if (!body.dry_run) {
+  if (!noDbWrites) {
     const update: any = { tg_publish_lock: null };
     if (results.ru && results.ru.cover) update.tg_message_ids_ru = results.ru;
     if (results.en && results.en.cover) update.tg_message_ids_en = results.en;
