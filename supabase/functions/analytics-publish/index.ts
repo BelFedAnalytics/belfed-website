@@ -1,3 +1,8 @@
+// analytics-publish v47 (2026-12-10): one notification per report.
+//   - Only the cover follows body.silent (default: with sound). Every later message of the same
+//     report (link-block reply, navigator, sections, albums, tails, articles) is sent with
+//     disable_notification, so a subscriber gets one alert instead of one per message.
+//   - body.silent = true still makes the whole report silent, cover included.
 // analytics-publish v46 (2026-11-17): linked Timeline posts publish the EN chart (analysis_posts.image_paths_en) in the EN report.
 // analytics-publish v45
 // v45 (2026-10-30): Automatic Telegram format per report section.
@@ -854,6 +859,8 @@ Deno.serve(async (req) => {
 
   const langs = body.langs ?? ["ru", "en"];
   const silent = !!body.silent;
+  // v47: everything after the cover is always silent; only the cover may notify.
+  const followSilent = true;
   const results: any = {};
 
   const publishLang = async (lang: string) => {
@@ -953,7 +960,7 @@ Deno.serve(async (req) => {
     let linkReplyMsgId: number | null = null;
     if (cover.needsReplyLinkBlock && linkedBlock) {
       await sleep(400);
-      const r = await tgSendMessage(topic.chat_id, topic.thread_id, linkedBlock, coverMsgId, null, silent);
+      const r = await tgSendMessage(topic.chat_id, topic.thread_id, linkedBlock, coverMsgId, null, followSilent);
       linkReplyMsgId = r.msg_id;
       if (!linkReplyMsgId) console.warn(`[analytics-publish v30] link block reply message failed: ${r.error}`);
     }
@@ -963,7 +970,7 @@ Deno.serve(async (req) => {
     const navPlain = buildNavigator(orderedSections, lang, report, null, null, null);
     if (navPlain) {
       await sleep(400);
-      const rNav = await tgSendMessage(topic.chat_id, topic.thread_id, navPlain, coverMsgId, null, silent);
+      const rNav = await tgSendMessage(topic.chat_id, topic.thread_id, navPlain, coverMsgId, null, followSilent);
       navMsgId = rNav.msg_id;
       if (!navMsgId) console.warn(`[analytics-publish v36] navigator send failed: ${rNav.error}`);
     }
@@ -978,7 +985,7 @@ Deno.serve(async (req) => {
       // v45: format is chosen from the visible length of the message and the chart count.
       const fmt = chooseSectionFormat(caps.full, charts.length);
       const articleHtml = fmt.format === "article" ? buildSectionArticleHtml(caps.parts, charts, lang, report) : null;
-      const out = await publishSection(topic.chat_id, topic.thread_id, charts, caps, coverMsgId, silent, fmt, articleHtml);
+      const out = await publishSection(topic.chat_id, topic.thread_id, charts, caps, coverMsgId, followSilent, fmt, articleHtml);
       const sectionResult: any = {
         section_id: section.id, position: section.position,
         linked: !!section.linked_post_id,
