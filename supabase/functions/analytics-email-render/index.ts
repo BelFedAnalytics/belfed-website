@@ -577,7 +577,7 @@ ${footerHtml}
   return { html, subject, preheader, text, warnings: lintReport(report, lang) };
 }
 
-async function fetchReport(supabase: ReturnType<typeof createClient>, reportId: string, lang: "ru" | "en"): Promise<Report | null> {
+async function fetchReport(supabase: ReturnType<typeof createClient<any>>, reportId: string, lang: "ru" | "en"): Promise<Report | null> {
   const { data: r, error: e1 } = await supabase
     .from("analytics_reports")
     .select("id, slug, report_date, report_type, title_ru, title_en, subtitle_ru, subtitle_en, tags, cover_image_url, cover_image_url_ru, cover_image_url_en, pdf_url_ru, pdf_url_en, status")
