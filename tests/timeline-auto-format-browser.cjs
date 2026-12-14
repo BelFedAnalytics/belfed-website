@@ -13,6 +13,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
       await page.route('**/*', async route => {
+        if (route.request().url() === 'https://qa.test/admin-pdf-delivery.js')
+          return route.fulfill({ path: root + '/admin-pdf-delivery.js', contentType: 'text/javascript' });
         const req = route.request(), url = req.url();
         if (url.includes('supabase-js')) return route.fulfill({ contentType: 'text/javascript', body: `window.supabase={createClient:()=>({
             auth:{getSession:async()=>({data:{session:{access_token:'test',expires_at:9999999999,user:{id:'test'}}}})},

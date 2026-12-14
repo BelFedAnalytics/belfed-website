@@ -459,10 +459,11 @@ function renderThreadUpdate(p) {
   var bodyTxt = (p.greeting_ru || p.greeting_en) ? ((p.greeting_ru || p.greeting_en) + '\n\n' + (p.body_ru || p.body_en || '')) : (p.body_ru || p.body_en || '');
   var permalink = permalinkUrl(p);
   var copyBtn = permalink ? '<button class="tu-copy" data-copy="' + escapeHtml(permalink) + '" title="Копировать ссылку">[ § ]</button>' : '';
+  var pdfBtn = p.pdf_url_ru ? '<a class="tu-copy" href="' + escapeHtml(p.pdf_url_ru) + '" target="_blank" rel="noopener" title="PDF-версия">[ PDF ]</a>' : '';
   return '<div class="thread-update" data-slug="' + escapeHtml(p.slug||'') + '" data-post-id="' + escapeHtml(p.id) + '">' +
     '<div class="tu-date">' + escapeHtml(fmtDateTime(p.published_at || p.created_at)) + '</div>' +
     '<div class="tu-body">' + bodyToHtml(bodyTxt) + '</div>' +
-    '<div class="tu-actions">' + imgHtml + copyBtn + '</div>' +
+    '<div class="tu-actions">' + imgHtml + copyBtn + pdfBtn + '</div>' +
   '</div>';
 }
 
@@ -531,6 +532,9 @@ function renderCard(p) {
   var actions = '';
   if (p.tradingview_url) {
     actions += '<a class="action-btn" href="' + escapeHtml(p.tradingview_url) + '" target="_blank" rel="noopener">[ ГРАФИК TV ]</a>';
+  }
+  if (p.pdf_url_ru) {
+    actions += '<a class="action-btn" href="' + escapeHtml(p.pdf_url_ru) + '" target="_blank" rel="noopener">[ PDF ]</a>';
   }
   var tg = tgLink(p);
   if (tg) {
@@ -811,7 +815,7 @@ async function loadPosts() {
     var all = [], seen = {}, total = null, partial = false, offset = 0;
     for (var pg = 0; pg < MAX_PAGES; pg++) {
       var res = await supaClient.from('analysis_posts')
-        .select('id,ticker,company_name,asset_class,post_type,reply_name,reply_text,greeting_ru,greeting_en,body_ru,body_en,tradingview_url,hashtags,image_paths,related_links,published_at,created_at,message_id_ru,message_id_en,parent_post_id,slug', { count: 'exact' })
+        .select('id,ticker,company_name,asset_class,post_type,reply_name,reply_text,greeting_ru,greeting_en,body_ru,body_en,tradingview_url,hashtags,image_paths,related_links,pdf_url_ru,published_at,created_at,message_id_ru,message_id_en,parent_post_id,slug', { count: 'exact' })
         .eq('status', 'published')
         .eq('destination', 'asset')
         .order('published_at', { ascending: false, nullsLast: true })

@@ -7,8 +7,12 @@ const fn = fs.readFileSync('supabase/functions/analytics-publish/index.ts', 'utf
 assert.match(fn, /const noDbWrites = !!body\.dry_run \|\| !!body\.test_mode;/);
 // Every database write of the publisher sits behind noDbWrites.
 const writes = [...fn.matchAll(/supa(?:\s*\n\s*)?\.from\("analytics_reports"\)\s*\n?\s*\.update\(/g)].map(m => m.index);
-assert.equal(writes.length, 3, 'lock claim, lock release and the final report update');
+assert.equal(writes.length, 4, 'lock claim, lock release, PDF receipt and the final report update');
 for (const idx of writes) {
+  if (idx === writes[2]) {
+    assert.match(fn.slice(fn.indexOf('if (pdfOnly) {'), idx), /^if \(pdfOnly\) \{\s*if \(noDbWrites\) return respond/);
+    continue;
+  }
   const before = fn.slice(Math.max(0, idx - 900), idx);
   assert.ok(/if \(noDbWrites\) return;|if \(!noDbWrites\) \{/.test(before), 'write at ' + idx + ' is guarded by noDbWrites');
 }

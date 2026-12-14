@@ -1,4 +1,6 @@
-// analytics-save v14
+// analytics-save v15
+// v15 (2026-12-14): optional localized PDF attachments (pdf_url_ru / pdf_url_en),
+//      same omitted-vs-null semantics as localized covers.
 // v14 (2026-09-15): public research support.
 //   - Top-level is_public (bool) is persisted on analytics_reports.
 //   - Per-report CTA overrides persisted: cta_headline_ru/en, cta_body_ru/en,
@@ -172,6 +174,12 @@ Deno.serve(async (req) => {
   // an already saved translation; explicit null removes only that language.
   for (const lang of ["ru", "en"]) {
     const key = `cover_image_url_${lang}`;
+    if (body[key] !== undefined) reportPayload[key] = body[key] || null;
+  }
+
+  // v15: optional localized PDF attachments, same omitted-vs-null semantics.
+  for (const lang of ["ru", "en"]) {
+    const key = `pdf_url_${lang}`;
     if (body[key] !== undefined) reportPayload[key] = body[key] || null;
   }
 

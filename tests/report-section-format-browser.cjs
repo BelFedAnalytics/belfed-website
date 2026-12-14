@@ -17,6 +17,8 @@ const chart = [{ url: 'https://qa.test/a.png', caption_ru: '', caption_en: '' }]
       const mk = (position, body, charts) => ({ position, section_label_ru: '0' + position, section_label_en: '0' + position, headline_ru: 'Секция ' + position, headline_en: 'Section ' + position, body_ru: body, body_en: body, is_public: true, chart_images: charts });
       const sections = [mk(0, 'Коротко.', chart), mk(1, 'б'.repeat(1500), []), mk(2, 'в'.repeat(5000), []), mk(3, 'г'.repeat(1500), chart)];
       await page.route('**/*', async route => {
+        if (route.request().url() === 'https://qa.test/admin-pdf-delivery.js')
+          return route.fulfill({ path: root + '/admin-pdf-delivery.js', contentType: 'text/javascript' });
         const req = route.request(), url = req.url();
         if (url.includes('supabase-js')) return route.fulfill({ contentType: 'text/javascript', body: `window.supabase={createClient:()=>({
             auth:{getSession:async()=>({data:{session:{access_token:'test',expires_at:9999999999,user:{id:'test'}}}})},

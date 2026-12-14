@@ -14,7 +14,7 @@ const ALLOWED_ORIGINS = new Set([
   "https://belfed.ru", "https://www.belfed.ru",
 ]);
 
-function cors(origin) {
+function cors(origin: string | null) {
   const allow = origin && ALLOWED_ORIGINS.has(origin) ? origin : "https://belfed.com";
   return {
     "Access-Control-Allow-Origin": allow,
@@ -25,7 +25,7 @@ function cors(origin) {
   };
 }
 
-function json(body, status, headers) {
+function json(body: unknown, status: number, headers: Record<string, string>) {
   return new Response(JSON.stringify(body), {
     status,
     headers: { ...headers, "content-type": "application/json" },
@@ -36,7 +36,7 @@ const supa = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
 
-function extractUserToken(req) {
+function extractUserToken(req: Request) {
   const h = req.headers.get("authorization") || "";
   const m = /^Bearer\s+(.+)$/i.exec(h);
   if (!m) return null;
@@ -45,7 +45,7 @@ function extractUserToken(req) {
   return tok;
 }
 
-async function resolveEntitlement(req) {
+async function resolveEntitlement(req: Request) {
   if (BOT_SECRET && req.headers.get("x-bot-secret") === BOT_SECRET) {
     return { userId: null, hasAccess: true, isAdmin: true };
   }
@@ -65,7 +65,7 @@ async function resolveEntitlement(req) {
   }
 }
 
-const FEED_COLUMNS = "id, slug, destination, headline_ru, headline_en, body_ru, body_en, source, categories, asset_class, image_paths, image_paths_en, report_slug, status, published_at, created_at";
+const FEED_COLUMNS = "id, slug, destination, headline_ru, headline_en, body_ru, body_en, source, categories, asset_class, image_paths, image_paths_en, report_slug, pdf_url_ru, pdf_url_en, status, published_at, created_at";
 
 Deno.serve(async (req) => {
   const origin = req.headers.get("origin");

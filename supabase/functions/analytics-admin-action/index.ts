@@ -112,7 +112,17 @@ Deno.serve(async (req: Request) => {
     return await proxyPost(SAVE_URL, payload);
   }
 
+  if (action === "retry_pdf") {
+    if (!body.report_id || !Array.isArray(body.langs) || !body.langs.length ||
+        body.langs.some((l: unknown) => l !== "ru" && l !== "en") ||
+        body.force || body.dry_run || body.test_mode) return json({error:"invalid_pdf_retry"},400);
+    // A legacy publisher must reject this rather than publish a whole report.
+    const r = await proxyPost(PUBLISH_URL, {pdf_retry_id:body.report_id, langs:body.langs});
+    if (r.ok && (await r.clone().json())?.pdf_only !== true) return json({error:"pdf_retry_unsupported"},502);
+    return r;
+  }
   if (action === "publish") {
+    if (body.pdf_only) return json({error:"use_retry_pdf"},400);
     return await proxyPost(PUBLISH_URL, {
       report_id: body.report_id,
       dry_run:   body.dry_run === true,
