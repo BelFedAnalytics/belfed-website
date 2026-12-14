@@ -51,7 +51,7 @@ const I18N = {
   ru: {
     rubric:            { weekly: "Еженедельная аналитика", daily: "Дневная аналитика", flash: "Срочный обзор" },
     read_time:         (n: number) => `${n} мин чтения`,
-    read_on_site:      "Читать на сайте",
+    read_on_site:      "Читать на сайте", pdf_link: "PDF",
     more_title:        "Ещё в выпуске",
     conclusion:        "Главный вывод",
     members_label:     "Для подписчиков",
@@ -71,7 +71,7 @@ const I18N = {
   en: {
     rubric:            { weekly: "Weekly Analytics", daily: "Daily Analytics", flash: "Flash Note" },
     read_time:         (n: number) => `${n} min read`,
-    read_on_site:      "Read on the site",
+    read_on_site:      "Read on the site", pdf_link: "PDF",
     more_title:        "Also in this issue",
     conclusion:        "Key takeaway",
     members_label:     "For members",
@@ -294,6 +294,7 @@ interface Report {
   subtitle: string;
   tags: string[];
   cover_image_url: string | null;
+  pdf_url: string | null;
   sections: Section[];
 }
 
@@ -387,6 +388,7 @@ function renderEmail(report: Report, lang: "ru" | "en", unsubToken: string, opts
   const dateLine = formatDate(report.report_date, lang);
   const ctaUrl = `${SITE_HOST[lang]}/analytics-view.html?slug=${encodeURIComponent(report.slug)}`;
   const ctaAttr = escapeHtml(ctaUrl);
+  const pdfAttr = safeUrl(report.pdf_url);
   const coverUrl = safeUrl(report.cover_image_url);
 
   // Links in the footer. The placeholder is substituted per recipient by analytics-email-send.
@@ -421,7 +423,7 @@ function renderEmail(report: Report, lang: "ru" | "en", unsubToken: string, opts
   // 3. Title + meta
   const titleHtml = `<tr><td class="bf-pad" align="center" style="padding:36px 40px 0 40px;">
   ${title ? `<h1 class="bf-h1" style="margin:0 0 12px 0;font-family:${SANS};font-size:28px;line-height:1.25;font-weight:700;color:${INK};">${escapeHtml(title)}</h1>` : ""}
-  <div style="font-family:${SANS};font-size:13px;line-height:1.5;color:${MUTED};">${escapeHtml(t.read_time(readingMinutes(report)))} &nbsp;·&nbsp; <a href="${ctaAttr}" style="color:${MUTED};text-decoration:underline;">${escapeHtml(t.read_on_site)}</a></div>
+  <div style="font-family:${SANS};font-size:13px;line-height:1.5;color:${MUTED};">${escapeHtml(t.read_time(readingMinutes(report)))} &nbsp;·&nbsp; <a href="${ctaAttr}" style="color:${MUTED};text-decoration:underline;">${escapeHtml(t.read_on_site)}</a>${pdfAttr ? ` &nbsp;·&nbsp; <a href="${pdfAttr}" style="color:${MUTED};text-decoration:underline;">${escapeHtml(t.pdf_link)}</a>` : ""}</div>
 </td></tr>`;
 
   // 4. Lead
@@ -578,7 +580,7 @@ ${footerHtml}
 async function fetchReport(supabase: ReturnType<typeof createClient>, reportId: string, lang: "ru" | "en"): Promise<Report | null> {
   const { data: r, error: e1 } = await supabase
     .from("analytics_reports")
-    .select("id, slug, report_date, report_type, title_ru, title_en, subtitle_ru, subtitle_en, tags, cover_image_url, cover_image_url_ru, cover_image_url_en, status")
+    .select("id, slug, report_date, report_type, title_ru, title_en, subtitle_ru, subtitle_en, tags, cover_image_url, cover_image_url_ru, cover_image_url_en, pdf_url_ru, pdf_url_en, status")
     .eq("id", reportId)
     .single();
   if (e1 || !r) return null;
@@ -631,6 +633,7 @@ async function fetchReport(supabase: ReturnType<typeof createClient>, reportId: 
     subtitle: lang === "ru" ? (r.subtitle_ru || "") : (r.subtitle_en || ""),
     tags: r.tags || [],
     cover_image_url: r[`cover_image_url_${lang}`] || r.cover_image_url || null,
+    pdf_url: r[`pdf_url_${lang}`] || null,
     sections,
   };
 }

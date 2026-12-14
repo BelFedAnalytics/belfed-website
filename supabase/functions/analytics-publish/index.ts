@@ -1,3 +1,10 @@
+// analytics-publish v49 (2026-12-14): PDF attachments for reports.
+//   - New optional columns analytics_reports.pdf_url_ru / pdf_url_en (public storage URL,
+//     separate file per language, same pattern as localized covers).
+//   - After the section series, the language's PDF is sent as a document reply to the
+//     cover message (silent). The message id is stored in results[lang].pdf_msg_id and
+//     lands in tg_message_ids_ru/en together with the rest. A PDF failure does not fail
+//     the publish. dry_run reports has_pdf / pdf_url instead.
 // analytics-publish v48 (2026-12-10): test sends have no side effects.
 //   - Incident: test_mode sent the series to the owner's private chat but then still wrote the
 //     test message ids into tg_message_ids_*, set status=published/published_at and queued the
@@ -264,6 +271,28 @@ async function tgSendPhotoUrl(chatId: number, threadId: number | null, photoUrl:
   if (replyMarkup) body.reply_markup = replyMarkup;
   if (silent) body.disable_notification = true;
   const r = await tgFetch("sendPhoto", body);
+  if (!r.ok) return { msg_id: null as number | null, error: r.error };
+  return { msg_id: (r.result?.message_id ?? null) as number | null, error: null as string | null };
+}
+
+// v49: PDF attachment. Uploaded directly (multipart) so we control the visible
+// filename; sent as a silent reply to the cover message.
+async function tgSendDocument(chatId: number, threadId: number | null, pdfUrl: string, fileName: string, replyTo: number | null, silent = true) {
+  let buf: ArrayBuffer; let ct = "application/pdf";
+  try {
+    const dl = await fetch(pdfUrl);
+    if (!dl.ok) return { msg_id: null as number | null, error: `download_failed:${dl.status}` };
+    buf = await dl.arrayBuffer();
+  } catch (e) {
+    return { msg_id: null as number | null, error: `download_error:${String(e)}` };
+  }
+  const fd = new FormData();
+  fd.append("chat_id", String(chatId));
+  if (threadId != null) fd.append("message_thread_id", String(threadId));
+  if (replyTo != null) fd.append("reply_to_message_id", String(replyTo));
+  if (silent) fd.append("disable_notification", "true");
+  fd.append("document", new Blob([buf], { type: ct }), fileName);
+  const r = await tgFetchMultipart("sendDocument", () => fd);
   if (!r.ok) return { msg_id: null as number | null, error: r.error };
   return { msg_id: (r.result?.message_id ?? null) as number | null, error: null as string | null };
 }
@@ -917,6 +946,9 @@ Deno.serve(async (req) => {
     const coverReplyMarkup = buildCoverReplyMarkup(report, lang);
     const coverUrl = report[`cover_image_url_${lang}`] || report.cover_image_url || null;
     const cover = pickCoverCaption(report, totalSections, lang, "", !!coverUrl);
+    // v49: optional PDF attachment for this language (no cross-language fallback).
+    const pdfUrl = report[`pdf_url_${lang}`] || null;
+    const pdfFileName = `belfed-${String(report.slug ?? "report").replace(/[^A-Za-z0-9._-]/g, "_")}-${lang}.pdf`;
 
     if (body.dry_run) {
       results[lang] = {
@@ -925,6 +957,8 @@ Deno.serve(async (req) => {
         cover_limit: cover.limit,
         has_cover_image: !!coverUrl,
         cover_image_url: coverUrl,
+        has_pdf: !!pdfUrl,
+        pdf_url: pdfUrl,
         used_linked_in_caption: cover.usedLinkedInCaption,
         used_subtitle: cover.usedSubtitle,
         needs_reply_link_block: cover.needsReplyLinkBlock,
@@ -1019,6 +1053,18 @@ Deno.serve(async (req) => {
       }
     }
 
+    // v49: after the whole series, send the report's PDF as a document reply to
+    // the cover (silent, like every follow-up message). A failure is reported
+    // but does not fail the publish: the series is already in the channel.
+    let pdfMsgId: number | null = null; let pdfError: string | null = null;
+    if (pdfUrl) {
+      await sleep(DELAY_BETWEEN_SECTIONS_MS);
+      const rPdf = await tgSendDocument(topic.chat_id, topic.thread_id, pdfUrl, pdfFileName, coverMsgId, followSilent);
+      pdfMsgId = rPdf.msg_id;
+      pdfError = rPdf.error;
+      if (!pdfMsgId) console.warn(`[analytics-publish v49] ${lang}: PDF document send failed: ${pdfError}`);
+    }
+
     results[lang] = {
       chat_id: topic.chat_id,
       thread_id: topic.thread_id,
@@ -1028,6 +1074,8 @@ Deno.serve(async (req) => {
       nav_edit_error: navEditError,
       link_reply_msg_id: linkReplyMsgId,
       linked_count: linkedSections.length,
+      pdf_msg_id: pdfMsgId,
+      ...(pdfUrl && !pdfMsgId ? { pdf_error: pdfError } : {}),
       sections: sectionResults,
     };
   };

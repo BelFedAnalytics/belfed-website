@@ -68,7 +68,7 @@ async function resolveEntitlement(req: Request): Promise<Entitlement> {
   }
 }
 
-const FEED_COLUMNS = "id, slug, report_date, report_type, title_ru, title_en, subtitle_ru, subtitle_en, asset_classes, sectors, tags, cover_image_url, cover_image_url_ru, cover_image_url_en, status, published_at, created_at, is_public, published_public_at";
+const FEED_COLUMNS = "id, slug, report_date, report_type, title_ru, title_en, subtitle_ru, subtitle_en, asset_classes, sectors, tags, cover_image_url, cover_image_url_ru, cover_image_url_en, status, published_at, created_at, is_public, published_public_at, pdf_url_ru, pdf_url_en";
 
 Deno.serve(async (req) => {
   const origin = req.headers.get("origin");

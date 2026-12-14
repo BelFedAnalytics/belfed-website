@@ -66,6 +66,8 @@ interface ReportRow {
   cta_body_en?: string | null;
   cta_ticker_teaser_ru?: string | null;
   cta_ticker_teaser_en?: string | null;
+  pdf_url_ru?: string | null;
+  pdf_url_en?: string | null;
   words_ru?: number;
   words_en?: number;
 }
@@ -133,7 +135,7 @@ const T = {
     nl_trial: "14 дней бесплатно", nl_track: "История сделок",
     crumb: "Все обзоры", report_kicker: "// Обзор рынка",
     published: "Опубликовано", author: "Автор",
-    copy: "Скопировать ссылку", copied: "Ссылка скопирована", share_tg: "Telegram", share_x: "X", share: "Поделиться",
+    copy: "Скопировать ссылку", copied: "Ссылка скопирована", share_tg: "Telegram", share_x: "X", share: "Поделиться", pdf: "PDF-версия",
     disc_short: "Аналитика, а не инвестиционная рекомендация. Независимое рыночное исследование в информационных целях, оно не учитывает вашу ситуацию. Рынки связаны с риском убытков.",
     disc_link: "Полный дисклеймер",
     takeaways: "Главное в отчёте",
@@ -204,7 +206,7 @@ const T = {
     nl_trial: "14-day free access", nl_track: "Track record",
     crumb: "All commentary", report_kicker: "// Market commentary",
     published: "Published", author: "Author",
-    copy: "Copy link", copied: "Link copied", share_tg: "Telegram", share_x: "X", share: "Share",
+    copy: "Copy link", copied: "Link copied", share_tg: "Telegram", share_x: "X", share: "Share", pdf: "PDF version",
     disc_short: "Analytics, not investment advice. Independent market research for information only; it does not consider your situation. Markets carry risk of loss.",
     disc_link: "Full disclaimer",
     takeaways: "Key takeaways",
@@ -351,6 +353,12 @@ function safeImg(u: string | null | undefined): string | null {
   if (!u) return null;
   return /^https:\/\/obujqvqqmyfcfflhqvud\.supabase\.co\/storage\/v1\/object\/public\/[A-Za-z0-9._\/-]+\.(png|jpe?g|webp)$/i.test(u) ? u : null;
 }
+
+// v: PDF attachments are public links in the same storage; only .pdf is allowed.
+function safePdf(u: string | null | undefined): string | null {
+  if (!u) return null;
+  return /^https:\/\/obujqvqqmyfcfflhqvud\.supabase\.co\/storage\/v1\/object\/public\/[A-Za-z0-9._\/-]+\.pdf$/i.test(u) ? u : null;
+}
 function coverOf(r: ReportRow, lang: Lang): string | null {
   return safeImg((lang === "ru" ? r.cover_image_url_ru : r.cover_image_url_en) || r.cover_image_url);
 }
@@ -484,6 +492,7 @@ const HDR_JS = String.raw`(function(){function s(){var h=document.querySelector(
 
 const ICON = {
   link: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>`,
+  doc: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>`,
   lock: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`,
   search: `<svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
 };
@@ -991,6 +1000,7 @@ function renderReport(lang: Lang, r: ReportRow, sections: SectionRow[], others: 
   const sub = reportSubtitle(r, lang);
   const canonical = `https://${dom}/research/${r.slug}/`;
   const heroCover = coverOf(r, lang);
+  const pdfHref = safePdf(lang === "ru" ? r.pdf_url_ru : r.pdf_url_en);
   const ogImage = heroCover || `https://${dom}/og-belfed.png`;
   const dateISO = r.report_date || r.published_at;
   const day = isoDay(dateISO);
@@ -1101,6 +1111,7 @@ function renderReport(lang: Lang, r: ReportRow, sections: SectionRow[], others: 
           <button type="button" class="btn sm" data-copy>${ICON.link} <span>${esc(t.copy)}</span></button>
           <a class="btn sm ghost" href="https://t.me/share/url?url=${shareUrl}&amp;text=${shareText}" target="_blank" rel="noopener">${esc(t.share_tg)}</a>
           <a class="btn sm ghost" href="https://x.com/intent/post?url=${shareUrl}&amp;text=${shareText}" target="_blank" rel="noopener">${esc(t.share_x)}</a>
+          ${pdfHref ? `<a class="btn sm ghost" href="${attr(pdfHref)}" target="_blank" rel="noopener" aria-label="${esc(t.pdf)}">${ICON.doc} <span>PDF</span></a>` : ""}
         </div>
         <p class="disc-line"><span>${esc(t.disc_short)} <a href="/disclaimer.html">${esc(t.disc_link)} →</a></span></p>
       </div>
@@ -1186,7 +1197,7 @@ function notFoundPage(lang: Lang): string {
 </html>`;
 }
 
-const REPORT_COLUMNS = ["id","slug","report_date","report_type","title_ru","title_en","subtitle_ru","subtitle_en","asset_classes","sectors","tags","cover_image_url","cover_image_url_ru","cover_image_url_en","published_at","published_public_at","cta_headline_ru","cta_headline_en","cta_body_ru","cta_body_en","cta_ticker_teaser_ru","cta_ticker_teaser_en"].join(", ");
+const REPORT_COLUMNS = ["id","slug","report_date","report_type","title_ru","title_en","subtitle_ru","subtitle_en","asset_classes","sectors","tags","cover_image_url","cover_image_url_ru","cover_image_url_en","published_at","published_public_at","cta_headline_ru","cta_headline_en","cta_body_ru","cta_body_en","cta_ticker_teaser_ru","cta_ticker_teaser_en","pdf_url_ru","pdf_url_en"].join(", ");
 const SECTION_PUBLIC_COLUMNS = ["id","position","is_conclusion","is_public","section_label_ru","section_label_en","headline_ru","headline_en","body_ru","body_en","chart_image_url","chart_caption_ru","chart_caption_en","chart_images"].join(", ");
 const CARD_COLUMNS = ["id","slug","report_date","report_type","title_ru","title_en","subtitle_ru","subtitle_en","asset_classes","sectors","tags","cover_image_url","cover_image_url_ru","cover_image_url_en","published_at","published_public_at"].join(", ");
 

@@ -27,6 +27,16 @@
 //        attachments in one rich message). Regular posts stay at 4 because
 //        sendMediaGroup is capped to 4 here; more than 4 in a regular post
 //        is rejected with too_many_images instead of being silently cut.
+// v31 — PDF attachments (2026-12-14):
+//      - New columns analysis_posts.pdf_url_ru / pdf_url_en (public storage URL,
+//        separate file per language, same pattern as localized covers) and
+//        pdf_message_id_ru / pdf_message_id_en (ids of the sent documents).
+//      - publish / republish_missing / preview: when a language has a PDF, it is
+//        sent as a document reply to the main message (silent, no separate
+//        notification). A PDF failure never fails the publish; the error is
+//        returned as pdf_error for that language.
+//      - delete also removes the attached PDF documents from Telegram.
+//        edit does not touch the PDFs (documents are not editable in place).
 // v30 — Separate charts per language for Timeline posts (2026-11-17):
 //      - New column analysis_posts.image_paths_en (jsonb, aligned with
 //        image_paths by index). A filled entry replaces the RU/shared chart
@@ -142,6 +152,11 @@ interface AnalysisPost {
   status: string;
   message_id_ru: number | null;
   message_id_en: number | null;
+  // v31: optional PDF attachment per language + ids of the sent documents.
+  pdf_url_ru?: string | null;
+  pdf_url_en?: string | null;
+  pdf_message_id_ru?: number | null;
+  pdf_message_id_en?: number | null;
   parent_post_id: string | null;
   slug: string | null;
   published_at: string | null;
@@ -188,6 +203,9 @@ interface LangResult {
   length?: number;
   limit?: number;
   excess?: number;
+  // v31: id of the sent PDF document (absent when the post has no PDF).
+  pdf_message_id?: number | null;
+  pdf_error?: string;
 }
 
 function isTimeline(p: AnalysisPost): boolean {
@@ -767,6 +785,63 @@ async function tgDeleteMessage(chatId: number, messageId: number): Promise<boole
   return ok;
 }
 
+// v31 — PDF attachments ------------------------------------------------
+
+// The PDF URL for a language. No cross-language fallback: a language without
+// its own file simply has no attachment (same rule as localized covers).
+function pdfUrlFor(p: AnalysisPost, lang: Lang): string | null {
+  const url = lang === "ru" ? p.pdf_url_ru : p.pdf_url_en;
+  return typeof url === "string" && url.trim() ? url.trim() : null;
+}
+
+// A readable filename for the Telegram document (viewers show it as the
+// document title and it is what users see when they download the file).
+function pdfFileName(p: AnalysisPost, lang: Lang): string {
+  const base = (p.slug || p.ticker || "belfed").replace(/[^A-Za-z0-9._-]/g, "_");
+  return `belfed-${base}-${lang}.pdf`;
+}
+
+// Upload the PDF directly to Telegram (multipart). The storage URL is public,
+// but the direct upload keeps one code path with the image fallback and lets
+// us set the visible filename.
+async function tgSendDocument(
+  chatId: number,
+  threadId: number | null,
+  url: string,
+  fileName: string,
+  replyTo: number | null,
+): Promise<{ ok: true; message_id: number | null } | { ok: false; error: string }> {
+  try {
+    const blob = await fetchImageBlob(url);
+    const fd = new FormData();
+    fd.append("chat_id", String(chatId));
+    if (threadId != null) fd.append("message_thread_id", String(threadId));
+    if (replyTo != null) fd.append("reply_parameters", JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
+    fd.append("disable_notification", "true");
+    fd.append("document", blob, fileName);
+    const res = await fetch(`${TG_API}/sendDocument`, { method: "POST", body: fd });
+    let json: any;
+    try { json = await res.json(); } catch { json = {}; }
+    if (!json.ok) { console.error("sendDocument", json); return { ok: false, error: `sendDocument: ${json.error_code ?? "?"} ${json.description ?? "failed"}` }; }
+    return { ok: true, message_id: json.result?.message_id ?? null };
+  } catch (e) {
+    console.error("sendDocument upload:", e);
+    return { ok: false, error: `sendDocument: ${String((e as any)?.message ?? e)}` };
+  }
+}
+
+// Send the post's PDF as a silent reply to the main message. The post is
+// already sent at this point, so a PDF failure never fails the publish; it
+// comes back as pdf_error and the main message_id stays valid.
+async function sendPdfForLang(
+  p: AnalysisPost, lang: Lang, chatId: number, threadId: number | null, replyTo: number | null,
+): Promise<{ pdf_message_id?: number | null; pdf_error?: string }> {
+  const url = pdfUrlFor(p, lang);
+  if (!url || replyTo == null) return {};
+  const sent = await tgSendDocument(chatId, threadId, url, pdfFileName(p, lang), replyTo);
+  return sent.ok ? { pdf_message_id: sent.message_id } : { pdf_error: sent.error };
+}
+
 async function sendOneLang(p: AnalysisPost, lang: Lang, imageUrls: string[]): Promise<LangResult> {
   const topic = await getTopic(lang, topicKeyFor(p));
   if (!topic) return { lang, ok: false, error: `topic_${lang}_not_configured` };
@@ -780,13 +855,15 @@ async function sendOneLang(p: AnalysisPost, lang: Lang, imageUrls: string[]): Pr
   if (isArticle(p)) {
     const sentRich = await tgPublishRich(topic.chat_id, topic.thread_id, buildRich(p, lang), replyTo);
     if (!sentRich.ok) return { lang, ok: false, error: sentRich.error };
-    return { lang, ok: true, message_id: sentRich.message_id };
+    const pdf = await sendPdfForLang(p, lang, topic.chat_id, topic.thread_id, sentRich.message_id);
+    return { lang, ok: true, message_id: sentRich.message_id, ...pdf };
   }
 
   const text = buildText(p, lang);
   const sent = await tgPublish(topic.chat_id, topic.thread_id, text, tgImageUrls(p, lang), replyTo);
   if (!sent.ok) return { lang, ok: false, error: sent.error };
-  return { lang, ok: true, message_id: sent.message_id };
+  const pdf = await sendPdfForLang(p, lang, topic.chat_id, topic.thread_id, sent.message_id);
+  return { lang, ok: true, message_id: sent.message_id, ...pdf };
 }
 
 // Persist an explicit tg_text_only override coming from the admin UI.
@@ -834,8 +911,10 @@ async function actionPublish(postId: string, textOnlyOverride?: unknown) {
   const allOk = results.every(r => r.ok);
   const ruMid = ru?.ok ? (ru.message_id ?? null) : null;
   const enMid = en?.ok ? (en.message_id ?? null) : null;
+  const ruPdfMid = ru?.ok ? (ru.pdf_message_id ?? null) : null;
+  const enPdfMid = en?.ok ? (en.pdf_message_id ?? null) : null;
 
-  const update: any = { message_id_ru: ruMid, message_id_en: enMid };
+  const update: any = { message_id_ru: ruMid, message_id_en: enMid, pdf_message_id_ru: ruPdfMid, pdf_message_id_en: enPdfMid };
   if (auto.changed && (ruMid != null || enMid != null)) update.tg_format = "article";
   if (allOk) {
     update.status = "published";
@@ -850,10 +929,11 @@ async function actionPublish(postId: string, textOnlyOverride?: unknown) {
       failures: results.filter(r => !r.ok),
       successes: results.filter(r => r.ok),
       message_id_ru: ruMid, message_id_en: enMid, slug: p.slug,
+      pdf_message_id_ru: ruPdfMid, pdf_message_id_en: enPdfMid,
       hint: "Часть языков не опубликована. Используйте republish_missing после правки.",
     };
   }
-  return { ok: true, message_id_ru: ruMid, message_id_en: enMid, slug: p.slug, format: isArticle(p) ? "article" : "post", visible_len: auto.visible_len };
+  return { ok: true, message_id_ru: ruMid, message_id_en: enMid, slug: p.slug, format: isArticle(p) ? "article" : "post", visible_len: auto.visible_len, pdf_message_id_ru: ruPdfMid, pdf_message_id_en: enPdfMid };
 }
 
 async function actionRepublishMissing(postId: string, textOnlyOverride?: unknown) {
@@ -894,10 +974,14 @@ async function actionRepublishMissing(postId: string, textOnlyOverride?: unknown
   const update: any = {};
   if (ru?.ok && ru.message_id != null) update.message_id_ru = ru.message_id;
   if (en?.ok && en.message_id != null) update.message_id_en = en.message_id;
+  if (ru?.ok && ru.pdf_message_id != null) update.pdf_message_id_ru = ru.pdf_message_id;
+  if (en?.ok && en.pdf_message_id != null) update.pdf_message_id_en = en.pdf_message_id;
   if (auto.changed && (update.message_id_ru != null || update.message_id_en != null)) update.tg_format = "article";
 
   const finalRu = update.message_id_ru ?? p.message_id_ru;
   const finalEn = update.message_id_en ?? p.message_id_en;
+  const finalRuPdf = update.pdf_message_id_ru ?? p.pdf_message_id_ru ?? null;
+  const finalEnPdf = update.pdf_message_id_en ?? p.pdf_message_id_en ?? null;
   const ruSatisfied = !p.publish_to_ru || finalRu != null;
   const enSatisfied = !p.publish_to_en || finalEn != null;
   const allSatisfied = ruSatisfied && enSatisfied;
@@ -918,9 +1002,10 @@ async function actionRepublishMissing(postId: string, textOnlyOverride?: unknown
       error: "partial_failure", failures,
       successes: results.filter(r => r.ok),
       message_id_ru: finalRu, message_id_en: finalEn, slug: p.slug,
+      pdf_message_id_ru: finalRuPdf, pdf_message_id_en: finalEnPdf,
     };
   }
-  return { ok: true, message_id_ru: finalRu, message_id_en: finalEn, slug: p.slug, sent: results.map(r => r.lang), format: isArticle(p) ? "article" : "post", visible_len: auto.visible_len };
+  return { ok: true, message_id_ru: finalRu, message_id_en: finalEn, slug: p.slug, sent: results.map(r => r.lang), format: isArticle(p) ? "article" : "post", visible_len: auto.visible_len, pdf_message_id_ru: finalRuPdf, pdf_message_id_en: finalEnPdf };
 }
 
 async function actionEdit(postId: string) {
@@ -976,6 +1061,15 @@ async function actionDelete(postId: string) {
   if (p.message_id_en) {
     const topic = await getTopic("en", topicKeyFor(p));
     if (topic) results.en = await tgDeleteMessage(topic.chat_id, p.message_id_en);
+  }
+  // v31: attached PDF documents are removed together with the post.
+  if (p.pdf_message_id_ru) {
+    const topic = await getTopic("ru", topicKeyFor(p));
+    if (topic) results.pdf_ru = await tgDeleteMessage(topic.chat_id, p.pdf_message_id_ru);
+  }
+  if (p.pdf_message_id_en) {
+    const topic = await getTopic("en", topicKeyFor(p));
+    if (topic) results.pdf_en = await tgDeleteMessage(topic.chat_id, p.pdf_message_id_en);
   }
   const { error } = await supabase.from("analysis_posts").update({ status: "deleted" }).eq("id", postId);
   if (error) console.error("update on delete:", error);
@@ -1041,13 +1135,15 @@ async function actionPreview(postId: string) {
       const c = checkRichLength(html);
       if (!c.ok) { out.push({ lang, ok: false, error: "article_too_long", length: c.length, limit: c.limit }); continue; }
       const r = await tgPublishRich(chatId, null, html, null);
-      out.push({ lang, ok: r.ok, length: [...html].length, ...(r.ok ? { message_id: r.message_id } : { error: r.error }) });
+      const pdf = r.ok ? await sendPdfForLang(p, lang, chatId, null, r.message_id) : {};
+      out.push({ lang, ok: r.ok, length: [...html].length, ...(r.ok ? { message_id: r.message_id, ...pdf } : { error: r.error }) });
     } else {
       const text = buildText(p, lang);
       const c = checkLength(text, imageUrls.length);
       if (!c.ok) { out.push({ lang, ok: false, error: "caption_too_long", length: c.length, limit: c.limit }); continue; }
       const r = await tgPublish(chatId, null, text, tgImageUrls(p, lang), null);
-      out.push({ lang, ok: r.ok, length: text.length, ...(r.ok ? { message_id: r.message_id } : { error: r.error }) });
+      const pdf = r.ok ? await sendPdfForLang(p, lang, chatId, null, r.message_id) : {};
+      out.push({ lang, ok: r.ok, length: text.length, ...(r.ok ? { message_id: r.message_id, ...pdf } : { error: r.error }) });
     }
   }
   const failed = out.filter((r) => !r.ok);
