@@ -19,6 +19,8 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
       let saved;
       let uploads = 0;
       await page.route('**/*', async route => {
+        if (route.request().url() === 'https://qa.test/admin-pdf-delivery.js')
+          return route.fulfill({ path: root + '/admin-pdf-delivery.js', contentType: 'text/javascript' });
         const req = route.request(), url = req.url();
         if (url.includes('supabase-js')) return route.fulfill({
           contentType: 'text/javascript',

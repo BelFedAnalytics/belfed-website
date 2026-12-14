@@ -18,6 +18,10 @@ alter table analysis_posts
   add column if not exists pdf_message_id_ru bigint,
   add column if not exists pdf_message_id_en bigint;
 
+-- Atomic lease shared by publish and attachment retries, not a delivery receipt.
+alter table public.analysis_posts
+  add column if not exists tg_delivery_claimed_at timestamptz;
+
 comment on column analysis_posts.pdf_url_ru is 'Public storage URL of the RU PDF version, optional';
 comment on column analysis_posts.pdf_url_en is 'Public storage URL of the EN PDF version, optional';
 comment on column analysis_posts.pdf_message_id_ru is 'Telegram message id of the RU PDF document reply, optional';

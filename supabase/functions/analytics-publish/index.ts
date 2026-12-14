@@ -226,6 +226,7 @@ async function tgFetchMultipart(method: string, buildFd: () => FormData): Promis
       return { ok: false, error: lastError, raw: json };
     } catch (e) {
       lastError = `network: ${String(e)}`;
+      if (method === "sendDocument") return {ok:false, error:"delivery_unconfirmed"};
       console.warn(`tg ${method} (multipart) network error (attempt ${attempt + 1}/${MAX_RETRIES}):`, e);
       await sleep(500 * (attempt + 1));
     }
@@ -294,6 +295,7 @@ async function tgSendDocument(chatId: number, threadId: number | null, pdfUrl: s
   fd.append("document", new Blob([buf], { type: ct }), fileName);
   const r = await tgFetchMultipart("sendDocument", () => fd);
   if (!r.ok) return { msg_id: null as number | null, error: r.error };
+  if (!r.result?.message_id) return {msg_id:null, error:"missing_document_receipt"};
   return { msg_id: (r.result?.message_id ?? null) as number | null, error: null as string | null };
 }
 
@@ -754,7 +756,7 @@ async function publishSectionClassic(
     const urls = charts.map((c: any) => c.url);
     if (chosen) {
       const r = await tgSendMediaGroupMultipart(chatId, threadId, urls, chosen, coverMsgId, silent);
-      photoMsgId = r.msg_id; lastError = r.error;
+      photoMsgId = r.msg_id; lastError = r.error ?? null;
       mode = photoMsgId ? `album_caption_${chosenVariant}` : `album_caption_${chosenVariant}_failed`;
     }
     if (!photoMsgId) {
@@ -777,7 +779,7 @@ async function publishSectionClassic(
   if (charts.length === 1) {
     const { caption, tail } = splitForLimit(caps.full, TG_CAPTION_LIMIT);
     const r = await tgSendPhotoMultipart(chatId, threadId, charts[0].url, caption, coverMsgId, silent);
-    photoMsgId = r.msg_id; lastError = r.error;
+    photoMsgId = r.msg_id; lastError = r.error ?? null;
     mode = photoMsgId ? "single_photo_caption" : "single_photo_caption_failed";
     if (tail && photoMsgId) {
       await sleep(400);
@@ -791,7 +793,7 @@ async function publishSectionClassic(
   // v45: no charts -> a plain message holds 4096 characters, not 1024.
   const { caption, tail } = splitForLimit(caps.full, TG_TEXT_LIMIT);
   const r = await tgSendMessage(chatId, threadId, caption, coverMsgId, null, silent);
-  photoMsgId = r.msg_id; lastError = r.error;
+  photoMsgId = r.msg_id; lastError = r.error ?? null;
   mode = photoMsgId ? "no_photo_text_only" : "no_photo_text_only_failed";
   if (tail && photoMsgId) {
     await sleep(400);
@@ -833,9 +835,17 @@ Deno.serve(async (req) => {
 
   let body: any;
   try { body = await req.json(); } catch { return new Response(JSON.stringify({ ok: false, error: "bad_json" }), { status: 400, headers: { ...headers, "content-type": "application/json" } }); }
-  if (!body.report_id) return new Response(JSON.stringify({ ok: false, error: "report_id_required" }), { status: 400, headers: { ...headers, "content-type": "application/json" } });
+  const pdfOnly = !!body.pdf_retry_id;
+  const respond = (data: unknown, status = 200) => new Response(JSON.stringify(data),
+    {status, headers:{...headers,"content-type":"application/json"}});
+  if (body.pdf_only || (pdfOnly && (body.report_id || body.force || body.dry_run || body.test_mode ||
+      !Array.isArray(body.langs) || !body.langs.length || body.langs.some((l:unknown) => l !== "ru" && l !== "en")))) {
+    return respond({error:"invalid_pdf_retry"},400);
+  }
+  if (pdfOnly) body.report_id = body.pdf_retry_id;
+  if (!body.report_id) return respond({ ok: false, error: "report_id_required" },400);
 
-  const { data: report, error: rErr } = await supa.from("analytics_reports").select("*").eq("id", body.report_id).maybeSingle();
+  let { data: report, error: rErr } = await supa.from("analytics_reports").select("*").eq("id", body.report_id).maybeSingle();
   if (rErr || !report) return new Response(JSON.stringify({ ok: false, error: "report_not_found" }), { status: 404, headers: { ...headers, "content-type": "application/json" } });
 
   // v37: atomic claim so a duplicate request cannot send the series twice.
@@ -845,26 +855,61 @@ Deno.serve(async (req) => {
   // older than LOCK_TTL_MS is reclaimed so a crashed run cannot block publishing.
   // v48: test sends never touch the database (no lock, ids, status or email flags).
   const noDbWrites = !!body.dry_run || !!body.test_mode;
+  const claimAt = new Date().toISOString();
   const releaseLock = async () => {
     if (noDbWrites) return;
-    const { error } = await supa.from("analytics_reports").update({ tg_publish_lock: null }).eq("id", body.report_id);
+    const { error } = await supa.from("analytics_reports").update({ tg_publish_lock: null }).eq("id", body.report_id).eq("tg_publish_lock",claimAt);
     if (error) console.error("[analytics-publish v37] lock release failed:", error.message);
   };
   if (!noDbWrites) {
     const cutoff = new Date(Date.now() - LOCK_TTL_MS).toISOString();
     const { data: claimed, error: lockErr } = await supa
       .from("analytics_reports")
-      .update({ tg_publish_lock: new Date().toISOString() })
+      .update({ tg_publish_lock: claimAt })
       .eq("id", body.report_id)
       .or(`tg_publish_lock.is.null,tg_publish_lock.lt.${cutoff}`)
-      .select("id");
+      .select("*");
     if (lockErr) {
-      // Missing column or transient failure: log and publish anyway rather than block.
-      console.error("[analytics-publish v37] lock claim failed, proceeding:", lockErr.message);
+      return respond({ok:false,error:"publish_lock_failed"},503);
     } else if (!claimed || claimed.length === 0) {
       console.warn(`[analytics-publish v37] duplicate publish rejected for ${body.report_id}`);
       return new Response(JSON.stringify({ ok: false, error: "publish_in_progress" }), { status: 409, headers: { ...headers, "content-type": "application/json" } });
     }
+    report = claimed[0];
+  }
+
+  if (pdfOnly) {
+    if (noDbWrites) return respond({error:"invalid_pdf_retry"},400);
+    if (report.status !== "published") {
+      await releaseLock();
+      return respond({error:"report_not_published"},409);
+    }
+    const results: Record<string,any> = {};
+    for (const lang of new Set<string>(body.langs)) {
+      const key = "tg_message_ids_" + lang;
+      const previous = report[key];
+      const url = report["pdf_url_" + lang];
+      if (previous?.pdf_msg_id) {
+        results[lang] = {skipped:"pdf_already_sent",pdf_msg_id:previous.pdf_msg_id};
+        continue;
+      }
+      if (!previous?.cover || !previous.chat_id || !url) {
+        results[lang] = {pdf_error:"missing_cover_or_pdf"};
+        continue;
+      }
+      const filename = `belfed-${String(report.slug ?? "report").replace(/[^A-Za-z0-9._-]/g,"_")}-${lang}.pdf`;
+      const sent = await tgSendDocument(previous.chat_id,previous.thread_id,url,filename,previous.cover,true);
+      const receipt = {...previous, pdf_msg_id:sent.msg_id};
+      if (sent.msg_id) delete receipt.pdf_error;
+      else receipt.pdf_error = sent.error || "delivery_unconfirmed";
+      results[lang] = receipt;
+      const saved = await supa.from("analytics_reports").update({[key]:receipt})
+        .eq("id",body.report_id).eq("tg_publish_lock",claimAt).select("id");
+      // Do not unlock immediately if Telegram accepted a file but the DB write failed.
+      if (saved.error || !saved.data?.length) return respond({ok:false,error:"receipt_save_failed",results},503);
+    }
+    await releaseLock();
+    return respond({ok:true,pdf_only:true,results});
   }
 
   const { data: sections, error: sErr } = await supa.from("analytics_sections").select("*").eq("report_id", body.report_id).order("position", { ascending: true });
@@ -991,10 +1036,10 @@ Deno.serve(async (req) => {
     let coverMsgId: number | null = null; let coverError: string | null = null;
     if (coverUrl) {
       const r = await tgSendPhotoUrl(topic.chat_id, topic.thread_id, coverUrl, cover.caption, null, coverReplyMarkup, silent);
-      coverMsgId = r.msg_id; coverError = r.error;
+      coverMsgId = r.msg_id; coverError = r.error ?? null;
     } else {
       const r = await tgSendMessage(topic.chat_id, topic.thread_id, cover.caption, null, coverReplyMarkup, silent);
-      coverMsgId = r.msg_id; coverError = r.error;
+      coverMsgId = r.msg_id; coverError = r.error ?? null;
     }
     if (!coverMsgId) { results[lang] = { error: "cover_send_failed", tg_error: coverError }; return; }
 
@@ -1061,7 +1106,7 @@ Deno.serve(async (req) => {
       await sleep(DELAY_BETWEEN_SECTIONS_MS);
       const rPdf = await tgSendDocument(topic.chat_id, topic.thread_id, pdfUrl, pdfFileName, coverMsgId, followSilent);
       pdfMsgId = rPdf.msg_id;
-      pdfError = rPdf.error;
+      pdfError = rPdf.error ?? null;
       if (!pdfMsgId) console.warn(`[analytics-publish v49] ${lang}: PDF document send failed: ${pdfError}`);
     }
 
@@ -1089,19 +1134,16 @@ Deno.serve(async (req) => {
 
   if (!noDbWrites) {
     const update: any = { tg_publish_lock: null };
-    if (results.ru && results.ru.cover) update.tg_message_ids_ru = results.ru;
-    if (results.en && results.en.cover) update.tg_message_ids_en = results.en;
+    if (results.ru?.cover && !results.ru.skipped) update.tg_message_ids_ru = results.ru;
+    if (results.en?.cover && !results.en.skipped) update.tg_message_ids_en = results.en;
     if (report.status !== "published") {
       update.status = "published";
       update.published_at = new Date().toISOString();
       if (report.email_send_to_premium !== false) update.email_send_to_premium = true;
       if (!report.email_send_at) update.email_send_at = new Date().toISOString();
     }
-    const { error: upErr } = await supa.from("analytics_reports").update(update).eq("id", body.report_id);
-    if (upErr) {
-      console.error("update report after publish:", upErr);
-      await releaseLock();
-    }
+    const saved = await supa.from("analytics_reports").update(update).eq("id", body.report_id).eq("tg_publish_lock",claimAt).select("id");
+    if (saved.error || !saved.data?.length) return respond({ok:false,error:"receipt_save_failed",results},503);
   }
 
   return new Response(JSON.stringify({ ok: true, results }), { status: 200, headers: { ...headers, "content-type": "application/json" } });

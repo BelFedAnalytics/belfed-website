@@ -839,7 +839,8 @@ async function sendPdfForLang(
   const url = pdfUrlFor(p, lang);
   if (!url || replyTo == null) return {};
   const sent = await tgSendDocument(chatId, threadId, url, pdfFileName(p, lang), replyTo);
-  return sent.ok ? { pdf_message_id: sent.message_id } : { pdf_error: sent.error };
+  if (!sent.ok) return { pdf_error: sent.error };
+  return sent.message_id ? { pdf_message_id: sent.message_id } : { pdf_error: "missing_document_receipt" };
 }
 
 async function sendOneLang(p: AnalysisPost, lang: Lang, imageUrls: string[]): Promise<LangResult> {
@@ -874,6 +875,66 @@ async function applyTextOnlyOverride(postId: string, override: unknown): Promise
     .update({ tg_text_only: override })
     .eq("id", postId);
   if (error) console.error("applyTextOnlyOverride:", error);
+}
+
+function pdfOutcomes(results: LangResult[]) {
+  return {
+    pdf_errors: Object.fromEntries(results.filter(r => r.pdf_error).map(r => [r.lang, r.pdf_error])),
+    pdf_sent: results.filter(r => r.pdf_message_id).map(r => r.lang),
+  };
+}
+
+// All isolates compete for the same row. A retry always reads receipts after claiming.
+async function deliver(postId: string, body: any) {
+  const only = body.action === "retry_pdf" || body.pdf_only === true;
+  const langs: Lang[] = body.langs === undefined ? ["ru", "en"] : body.langs;
+  if (!Array.isArray(langs) || !langs.length || langs.some(l => l !== "ru" && l !== "en")) return {error:"invalid_langs"};
+  const stamp = new Date().toISOString();
+  const cutoff = new Date(Date.now() - 600000).toISOString();
+  const {data: claimed, error} = await supabase.from("analysis_posts")
+    .update({tg_delivery_claimed_at: stamp}).eq("id",postId)
+    .or(`tg_delivery_claimed_at.is.null,tg_delivery_claimed_at.lt.${cutoff}`).select("*").maybeSingle();
+  if (error || !claimed) return {error: error ? "claim_failed" : "delivery_in_progress"};
+  let release = false;
+  try {
+    const p: AnalysisPost = claimed;
+    if (p.status === "deleted") { release = true; return {error:"post_deleted"}; }
+    const hasMain = p.message_id_ru || p.message_id_en;
+    if (body.action === "publish" && !only) {
+      if (hasMain) { release = true; return {error:"already_published",hint:"republish_missing"}; }
+      const result = await actionPublish(postId,body.tg_text_only);
+      release = result.error !== "receipt_save_failed";
+      return result;
+    }
+    const pending = [...new Set(langs)].filter(l => p[`publish_to_${l}`] && p[`message_id_${l}`] &&
+      pdfUrlFor(p,l) && !p[`pdf_message_id_${l}`]);
+    const needMain = !only && ((p.publish_to_ru && !p.message_id_ru) || (p.publish_to_en && !p.message_id_en));
+    if (!pending.length && !needMain) { release = true; return {error:"nothing_missing"}; }
+    const result: any = needMain ? await actionRepublishMissing(postId,body.tg_text_only) : {
+      ok:true, sent:[], pdf_sent:[], pdf_errors:{}, message_id_ru:p.message_id_ru, message_id_en:p.message_id_en,
+      pdf_message_id_ru:p.pdf_message_id_ru, pdf_message_id_en:p.pdf_message_id_en,
+    };
+    if (result.error === "receipt_save_failed") return result;
+    if (result.error && result.error !== "partial_failure") { release = true; return result; }
+    for (const lang of pending) {
+      const topic = await getTopic(lang,topicKeyFor(p));
+      const pdf = topic ? await sendPdfForLang(p,lang,topic.chat_id,topic.thread_id,p[`message_id_${lang}`]!)
+        : {pdf_error:`topic_${lang}_not_configured`};
+      if (!pdf.pdf_message_id) { result.pdf_errors[lang] = pdf.pdf_error || "missing_document_receipt"; continue; }
+      const key = `pdf_message_id_${lang}`;
+      const saved = await supabase.from("analysis_posts").update({[key]:pdf.pdf_message_id})
+        .eq("id",postId).eq("tg_delivery_claimed_at",stamp).select("id").maybeSingle();
+      if (saved.error || !saved.data) return {error:"receipt_save_failed"};
+      result[key] = pdf.pdf_message_id;
+      result.pdf_sent.push(lang);
+    }
+    result.pdf_sent = ["ru","en"].filter(lang => result.pdf_sent.includes(lang));
+    release = true;
+    return result;
+  } finally {
+    if (release) await supabase.from("analysis_posts").update({tg_delivery_claimed_at:null})
+      .eq("id",postId).eq("tg_delivery_claimed_at",stamp);
+  }
 }
 
 async function actionPublish(postId: string, textOnlyOverride?: unknown) {
@@ -921,7 +982,7 @@ async function actionPublish(postId: string, textOnlyOverride?: unknown) {
     update.published_at = new Date().toISOString();
   }
   const { error } = await supabase.from("analysis_posts").update(update).eq("id", postId);
-  if (error) console.error("update on publish:", error);
+  if (error) return { error:"receipt_save_failed" };
 
   if (!allOk) {
     return {
@@ -929,11 +990,12 @@ async function actionPublish(postId: string, textOnlyOverride?: unknown) {
       failures: results.filter(r => !r.ok),
       successes: results.filter(r => r.ok),
       message_id_ru: ruMid, message_id_en: enMid, slug: p.slug,
+      ...pdfOutcomes(results),
       pdf_message_id_ru: ruPdfMid, pdf_message_id_en: enPdfMid,
       hint: "Часть языков не опубликована. Используйте republish_missing после правки.",
     };
   }
-  return { ok: true, message_id_ru: ruMid, message_id_en: enMid, slug: p.slug, format: isArticle(p) ? "article" : "post", visible_len: auto.visible_len, pdf_message_id_ru: ruPdfMid, pdf_message_id_en: enPdfMid };
+  return { ok: true, ...pdfOutcomes(results), message_id_ru: ruMid, message_id_en: enMid, slug: p.slug, format: isArticle(p) ? "article" : "post", visible_len: auto.visible_len, pdf_message_id_ru: ruPdfMid, pdf_message_id_en: enPdfMid };
 }
 
 async function actionRepublishMissing(postId: string, textOnlyOverride?: unknown) {
@@ -993,7 +1055,7 @@ async function actionRepublishMissing(postId: string, textOnlyOverride?: unknown
 
   if (Object.keys(update).length > 0) {
     const { error } = await supabase.from("analysis_posts").update(update).eq("id", postId);
-    if (error) console.error("update on republish_missing:", error);
+    if (error) return { error:"receipt_save_failed" };
   }
 
   const failures = results.filter(r => !r.ok);
@@ -1002,10 +1064,11 @@ async function actionRepublishMissing(postId: string, textOnlyOverride?: unknown
       error: "partial_failure", failures,
       successes: results.filter(r => r.ok),
       message_id_ru: finalRu, message_id_en: finalEn, slug: p.slug,
+      ...pdfOutcomes(results),
       pdf_message_id_ru: finalRuPdf, pdf_message_id_en: finalEnPdf,
     };
   }
-  return { ok: true, message_id_ru: finalRu, message_id_en: finalEn, slug: p.slug, sent: results.map(r => r.lang), format: isArticle(p) ? "article" : "post", visible_len: auto.visible_len, pdf_message_id_ru: finalRuPdf, pdf_message_id_en: finalEnPdf };
+  return { ok: true, ...pdfOutcomes(results), message_id_ru: finalRu, message_id_en: finalEn, slug: p.slug, sent: results.map(r => r.lang), format: isArticle(p) ? "article" : "post", visible_len: auto.visible_len, pdf_message_id_ru: finalRuPdf, pdf_message_id_en: finalEnPdf };
 }
 
 async function actionEdit(postId: string) {
@@ -1206,10 +1269,9 @@ Deno.serve(async (req) => {
 
   let result;
   try {
-    if (action === "publish")                result = await actionPublish(post_id, body?.tg_text_only);
+    if (["publish","republish_missing","retry_pdf"].includes(action)) result = await deliver(post_id,body);
     else if (action === "edit")              result = await actionEdit(post_id);
     else if (action === "delete")            result = await actionDelete(post_id);
-    else if (action === "republish_missing") result = await actionRepublishMissing(post_id, body?.tg_text_only);
     else if (action === "preview")           result = await actionPreview(post_id);
     else if (action === "get_footers")       result = await actionGetFooters();
     else if (action === "save_footers")      result = await actionSaveFooters(body);
