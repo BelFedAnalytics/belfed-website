@@ -34,9 +34,10 @@
     ];
     var community = [
       ['https://t.me/BelFedFreeEN', 'Telegram · EN'], ['https://t.me/BelFedFreeRU', 'Telegram · RU'],
-      ['https://t.me/belfedbot', t.bot], ['https://tradingview.com/u/BelFed_Analytics', 'TradingView'],
-      ['https://x.com/art_the_trader', 'X / Twitter']
+      ['https://t.me/belfedbot', t.bot], ['https://tradingview.com/u/BelFed_Analytics', 'TradingView']
     ];
+    // X stays on the English site only.
+    if (!ru) community.push(['https://x.com/art_the_trader', 'X / Twitter']);
     var legal = [
       [ru ? '/ru/oferta.html' : '/terms.html', t.terms],
       [ru ? '/ru/privacy.html' : '/privacy.html', t.privacy],
