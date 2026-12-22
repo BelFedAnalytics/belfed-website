@@ -1,9 +1,10 @@
-// analytics-email-render v16
-// POST { report_id, language: 'ru'|'en', unsubscribe_token?: string }
+// analytics-email-render v18
+// POST { report_id, language: 'ru'|'en', segment?: 'premium'|'leads', unsubscribe_token?: string }
 // → { ok, html, subject, preheader, text, warnings }
 //
-// v16: new design of the report email (digest layout, sans-serif body, section
-//      numbering by the template, closed sections as a teaser, no chart captions),
+// v18: short email: lead, one section in full, one list of other headlines, one button.
+//      Premium and leads versions; the premium one is only given to calls with the service key.
+// v16: new design of the report email (digest layout, sans-serif body, no chart captions),
 //      content lint (warnings), plain-text version, working settings/unsubscribe links.
 // v3:  language switcher in footer (calls email-set-language).
 //
@@ -25,7 +26,6 @@ const MUTED = "#7a756a";
 const DISCLAIMER_COLOR = "#8a8578";
 const LINE = "#e4dfd3";
 const GREEN = "#3f6b4f";
-const GOLD = "#b8a060";
 const ON_DARK = "#f5f2eb";
 const ON_DARK_MUTED = "#b9b3a4";
 const ON_DARK_LINK = "#d8d2c4";
@@ -33,9 +33,8 @@ const BTN2_BORDER = "#d9d3c5";
 const SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 const MONO = "'Courier New',Courier,monospace";
 
-// Digest mode: how many open sections are rendered in full (the rest go to
-// "Also in this issue"). 99 = full text of every open section.
-const FULL_SECTIONS = 1;
+// How many other headlines the email lists; one extra is shown instead of "and 1 more".
+const INSIDE_MAX = 5;
 
 const SITE_HOST = {
   ru: "https://belfed.ru",
@@ -45,19 +44,18 @@ const SITE_HOST = {
 const SWITCH_HOST = "https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/email-set-language";
 const TOKEN_PLACEHOLDER = "{{UNSUBSCRIBE_TOKEN}}";
 
-const TG_BOT_URL = "https://t.me/BelfedBot";
-
 const I18N = {
   ru: {
     rubric:            { weekly: "Еженедельная аналитика", daily: "Дневная аналитика", flash: "Срочный обзор" },
     read_time:         (n: number) => `${n} мин чтения`,
-    read_on_site:      "Читать на сайте", pdf_link: "PDF",
-    more_title:        "Ещё в выпуске",
+    read_on_site:      "Читать на сайте",
+    story_label:       "Разбор из выпуска",
+    inside:            (n: number, hasStory: boolean) => `В выпуске ${n} ${pluralRu(n, "разбор", "разбора", "разборов")}. ${hasStory ? "Ещё внутри" : "Среди них"}:`,
+    inside_more:       (n: number) => `и ещё ${n}`,
     conclusion:        "Главный вывод",
-    members_label:     "Для подписчиков",
-    members_link:      "Открыть разбор →",
-    btn_read:          "Читать полностью",
-    btn_tg:            "Открыть в Telegram",
+    btn_read:          "Читать отчёт целиком",
+    btn_pdf:           "Скачать PDF",
+    access_note:       "Полный отчёт открыт подписчикам. Новым читателям 14 дней бесплатно.",
     disclaimer_text:   "Материалы носят информационно-аналитический характер и не являются индивидуальной инвестиционной рекомендацией. BelFed не несёт ответственности за решения, принятые на основании этих данных. Прошлые результаты не гарантируют будущих.",
     footer_subscribed: "Вы получили это письмо, потому что подписаны на аналитику BelFed.",
     footer_settings:   "Настройки писем",
@@ -71,13 +69,14 @@ const I18N = {
   en: {
     rubric:            { weekly: "Weekly Analytics", daily: "Daily Analytics", flash: "Flash Note" },
     read_time:         (n: number) => `${n} min read`,
-    read_on_site:      "Read on the site", pdf_link: "PDF",
-    more_title:        "Also in this issue",
+    read_on_site:      "Read on the site",
+    story_label:       "From this issue",
+    inside:            (n: number, hasStory: boolean) => `This issue has ${n} ${n === 1 ? "analysis" : "analyses"}. ${hasStory ? "Also inside" : "Among them"}:`,
+    inside_more:       (n: number) => `and ${n} more`,
     conclusion:        "Key takeaway",
-    members_label:     "For members",
-    members_link:      "Open the analysis →",
     btn_read:          "Read the full report",
-    btn_tg:            "Open in Telegram",
+    btn_pdf:           "Download PDF",
+    access_note:       "The full report is available to subscribers. New readers get the first 14 days free.",
     disclaimer_text:   "This material is informational and analytical in nature and does not constitute individual investment advice. BelFed is not liable for decisions made based on this data. Past results do not guarantee future performance.",
     footer_subscribed: "You received this email because you are subscribed to BelFed Analytics.",
     footer_settings:   "Email settings",
@@ -89,6 +88,12 @@ const I18N = {
     subject_prefix:    "[BelFed Analytics]",
   },
 } as const;
+
+function pluralRu(n: number, one: string, few: string, many: string): string {
+  const d = n % 10, h = n % 100;
+  if (d === 1 && h !== 11) return one;
+  return d >= 2 && d <= 4 && (h < 12 || h > 14) ? few : many;
+}
 
 function escapeHtml(s: string): string {
   return String(s ?? "")
@@ -173,11 +178,10 @@ function countWords(s: string): number {
   return m ? m.length : 0;
 }
 
-// Words in the lead and in all open sections divided by 180, rounded, minimum 1.
+// Words in the lead and in the whole report (closed sections included) divided by 180, rounded, minimum 1.
 function readingMinutes(report: Report): number {
   let words = countWords(report.subtitle);
   for (const sec of report.sections) {
-    if (!sec.is_public) continue;
     words += countWords(sec.headline) + countWords(sec.body);
   }
   return Math.max(1, Math.round(words / WORDS_PER_MINUTE));
@@ -207,41 +211,50 @@ function isEmptySection(sec: Section): boolean {
   return !cleanText(sec.headline) && !cleanText(sec.body) && !(sec.charts && sec.charts.length > 0);
 }
 
-interface LaidSection { sec: Section; num: string }
 interface Layout {
-  open: LaidSection[];          // open, non-empty, non-conclusion sections in order
-  conclusion: Section | null;   // open, non-empty conclusion section
-  closed: Section[];            // is_public=false sections (teasers only)
+  story: Section | null;        // the only section printed in full
+  conclusion: Section | null;
+  others: string[];             // headlines of the remaining sections
+  total: number;                // number of sections in the report, conclusion excluded
+  hasClosed: boolean;
+}
+
+// Headline, or a DB label that is real words (not just a number), or the start of a readable text.
+function sectionTitle(sec: Section, readable: boolean): string {
+  const label = cleanText(sec.section_label);
+  return cleanText(sec.headline) || (/\p{L}/u.test(label) ? label : "") || (readable ? fallbackHeadline(sec) : "");
 }
 
 // Single place deciding what is shown, shared by the template, the text version and the lint.
-function layoutSections(report: Report): Layout {
+// Leads only ever get the text of open sections; premium readers have access to everything.
+function layoutSections(report: Report, segment: Segment): Layout {
   const sorted = [...(report.sections || [])].sort((a, b) => a.position - b.position);
-  const open: LaidSection[] = [];
-  const closed: Section[] = [];
-  let conclusion: Section | null = null;
-  for (const sec of sorted) {
-    if (!sec.is_public) { closed.push(sec); continue; }
-    if (isEmptySection(sec)) continue;
-    if (sec.is_conclusion && !conclusion) { conclusion = sec; continue; }
-    open.push({ sec, num: sectionNumber(open.length, sec.section_label) });
-  }
-  return { open, conclusion, closed };
+  const readable = (s: Section) => (s.is_public || segment === "premium") && !isEmptySection(s);
+  const conclusion = sorted.find(s => s.is_conclusion && readable(s)) ?? null;
+  // An empty section stays in the list only as a named closed one (its text lives in a linked post).
+  const items = sorted.filter(s => !s.is_conclusion && (!isEmptySection(s) || !s.is_public) && sectionTitle(s, readable(s)));
+  const story = items.find(s => s.is_public && readable(s)) ?? items.find(readable) ?? null;
+  return {
+    story, conclusion,
+    others: items.filter(s => s !== story).map(s => sectionTitle(s, readable(s))),
+    total: items.length,
+    hasClosed: sorted.some(s => !s.is_public),
+  };
 }
 
 interface LintIssue { level: "error" | "warn"; code: string; section: string | null; message: string }
 
-function lintReport(report: Report, lang: "ru" | "en"): LintIssue[] {
+function lintReport(report: Report, lang: "ru" | "en", segment: Segment = "leads"): LintIssue[] {
   const issues: LintIssue[] = [];
   const add = (level: "error" | "warn", code: string, section: string | null, message: string) =>
     issues.push({ level, code, section, message });
-  const layout = layoutSections(report);
+  const layout = layoutSections(report, segment);
 
   if (!cleanText(report.title_own)) add("error", "empty_title", null, `Пустой заголовок отчёта (${lang})`);
   const title = cleanText(report.title_own || report.title);
   if (/\p{L}/u.test(title) && !/\p{Ll}/u.test(title)) add("warn", "title_all_caps", null, "Заголовок отчёта набран заглавными буквами");
   if (hasGarbageMarker(title) || hasGarbageMarker(report.subtitle)) add("error", "caption_markers", null, "В заголовке или лиде отчёта есть служебный текст");
-  if (layout.open.length === 0 && !layout.conclusion) add("error", "no_sections", null, "Нет ни одной непустой открытой секции");
+  if (layout.total === 0 && !layout.conclusion) add("error", "no_sections", null, "Нет ни одной непустой секции");
 
   const checkSection = (sec: Section, id: string) => {
     if (hasGarbageMarker(sec.headline) || hasGarbageMarker(sec.body)) {
@@ -262,11 +275,14 @@ function lintReport(report: Report, lang: "ru" | "en"): LintIssue[] {
       if (lang === "en" && !ch.url_en) add("warn", "chart_no_url_en", id, "У графика нет английской версии (url_en)");
     }
   };
-  for (const { sec, num } of layout.open) checkSection(sec, num);
-  if (layout.conclusion) checkSection(layout.conclusion, "conclusion");
-  for (const sec of layout.closed) {
-    // Closed sections only expose their title; the text is never sent.
-    if (hasGarbageMarker(sec.headline) || hasGarbageMarker(sec.section_label)) {
+  let openIdx = 0;
+  for (const sec of [...(report.sections || [])].sort((a, b) => a.position - b.position)) {
+    const printed = sec === layout.story || sec === layout.conclusion;
+    if (sec.is_public && isEmptySection(sec)) continue;
+    if (sec.is_public || printed) {
+      checkSection(sec, sec === layout.conclusion ? "conclusion" : sec.is_public ? sectionNumber(openIdx++, sec.section_label) : String(sec.position + 1).padStart(2, "0"));
+    } else if (hasGarbageMarker(sec.headline) || hasGarbageMarker(sec.section_label)) {
+      // Only the title of this closed section reaches the reader.
       add("error", "caption_markers", "closed", "В названии закрытой секции есть служебный текст");
     }
   }
@@ -298,7 +314,8 @@ interface Report {
   sections: Section[];
 }
 
-interface RenderOptions { fullSections?: number }
+type Segment = "premium" | "leads";
+interface RenderOptions { segment?: Segment }
 interface RenderResult {
   html: string;
   subject: string;
@@ -321,15 +338,15 @@ function paragraphsHtml(body: string, size: number, lineHeight: number, color: s
     .join("");
 }
 
-// Callout with a colored bar on the left (key takeaway and "for members").
-function calloutHtml(barColor: string, rubric: string, rubricColor: string, title: string, bodyHtml: string, linkHtml: string, padTop: number): string {
+// Key takeaway: callout with a colored bar on the left.
+function calloutHtml(barColor: string, rubric: string, rubricColor: string, title: string, bodyHtml: string, padTop: number): string {
   return `<tr><td class="bf-pad" style="padding:${padTop}px 40px 0 40px;">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${PAPER};"><tr>
     <td width="4" bgcolor="${barColor}" style="background:${barColor};font-size:0;line-height:0;">&nbsp;</td>
     <td style="padding:18px 20px 4px 20px;">
       <div style="${rubricStyle(rubricColor, 11)}margin-bottom:6px;">${escapeHtml(rubric)}</div>
       ${title ? `<div style="font-family:${SANS};font-size:16px;line-height:1.4;font-weight:700;color:${INK};margin-bottom:10px;">${escapeHtml(title)}</div>` : ""}
-      ${bodyHtml}${linkHtml}
+      ${bodyHtml}
     </td>
   </tr></table>
 </td></tr>`;
@@ -348,7 +365,12 @@ function fallbackHeadline(sec: Section): string {
   return t.length > 100 ? t.slice(0, 100).trim() + "…" : t;
 }
 
-function renderText(report: Report, lang: "ru" | "en", layout: Layout, ctaUrl: string, unsubUrl: string): string {
+function insideList(layout: Layout): { shown: string[]; more: number } {
+  const shown = layout.others.length <= INSIDE_MAX + 1 ? layout.others : layout.others.slice(0, INSIDE_MAX);
+  return { shown, more: layout.others.length - shown.length };
+}
+
+function renderText(report: Report, lang: "ru" | "en", segment: Segment, layout: Layout, ctaUrl: string, unsubUrl: string): string {
   const t = I18N[lang];
   const rubric = t.rubric[report.report_type];
   const lines: string[] = [];
@@ -357,16 +379,23 @@ function renderText(report: Report, lang: "ru" | "en", layout: Layout, ctaUrl: s
   lines.push("");
   const lead = cleanText(report.subtitle);
   if (lead) { lines.push(lead); lines.push(""); }
-  for (const { sec, num } of layout.open) {
-    const h = cleanText(sec.headline) || fallbackHeadline(sec);
-    if (h) lines.push(`${num}. ${h}`);
+  if (layout.story) {
+    lines.push(sectionTitle(layout.story, true)); lines.push("");
+    const body = cleanText(layout.story.body);
+    if (body) { lines.push(body); lines.push(""); }
+  }
+  const inside = insideList(layout);
+  if (inside.shown.length) {
+    lines.push(t.inside(layout.total, !!layout.story));
+    for (const h of inside.shown) lines.push(`- ${h}`);
+    if (inside.more) lines.push(`- ${t.inside_more(inside.more)}`);
+    lines.push("");
   }
   if (layout.conclusion) {
-    const h = cleanText(layout.conclusion.headline) || fallbackHeadline(layout.conclusion);
-    lines.push(`${t.conclusion}: ${h}`);
+    lines.push(`${t.conclusion}: ${sectionTitle(layout.conclusion, true)}`); lines.push("");
   }
-  lines.push("");
   lines.push(`${t.btn_read}: ${ctaUrl}`);
+  if (segment === "leads" && layout.hasClosed) lines.push(t.access_note);
   lines.push("");
   lines.push(t.disclaimer_text);
   lines.push("");
@@ -378,17 +407,16 @@ function renderText(report: Report, lang: "ru" | "en", layout: Layout, ctaUrl: s
 
 function renderEmail(report: Report, lang: "ru" | "en", unsubToken: string, opts: RenderOptions = {}): RenderResult {
   const t = I18N[lang];
-  const fullN = Math.max(1, opts.fullSections ?? FULL_SECTIONS);
-  const layout = layoutSections(report);
-  const full = layout.open.slice(0, fullN);
-  const rest = layout.open.slice(fullN);
+  const segment: Segment = opts.segment === "premium" ? "premium" : "leads";
+  const layout = layoutSections(report, segment);
 
   const title = displayTitle(report.title);
   const rubric = t.rubric[report.report_type];
   const dateLine = formatDate(report.report_date, lang);
   const ctaUrl = `${SITE_HOST[lang]}/analytics-view.html?slug=${encodeURIComponent(report.slug)}`;
   const ctaAttr = escapeHtml(ctaUrl);
-  const pdfAttr = safeUrl(report.pdf_url);
+  // The PDF holds the whole report, so readers without access get no link to it.
+  const pdfAttr = segment === "premium" || !layout.hasClosed ? escapeHtml(safeUrl(report.pdf_url)) : "";
   const coverUrl = safeUrl(report.cover_image_url);
 
   // Links in the footer. The placeholder is substituted per recipient by analytics-email-send.
@@ -423,7 +451,7 @@ function renderEmail(report: Report, lang: "ru" | "en", unsubToken: string, opts
   // 3. Title + meta
   const titleHtml = `<tr><td class="bf-pad" align="center" style="padding:36px 40px 0 40px;">
   ${title ? `<h1 class="bf-h1" style="margin:0 0 12px 0;font-family:${SANS};font-size:28px;line-height:1.25;font-weight:700;color:${INK};">${escapeHtml(title)}</h1>` : ""}
-  <div style="font-family:${SANS};font-size:13px;line-height:1.5;color:${MUTED};">${escapeHtml(t.read_time(readingMinutes(report)))} &nbsp;·&nbsp; <a href="${ctaAttr}" style="color:${MUTED};text-decoration:underline;">${escapeHtml(t.read_on_site)}</a>${pdfAttr ? ` &nbsp;·&nbsp; <a href="${pdfAttr}" style="color:${MUTED};text-decoration:underline;">${escapeHtml(t.pdf_link)}</a>` : ""}</div>
+  <div style="font-family:${SANS};font-size:13px;line-height:1.5;color:${MUTED};">${escapeHtml(t.read_time(readingMinutes(report)))} &nbsp;·&nbsp; <a href="${ctaAttr}" style="color:${MUTED};text-decoration:underline;">${escapeHtml(t.read_on_site)}</a></div>
 </td></tr>`;
 
   // 4. Lead
@@ -433,80 +461,68 @@ function renderEmail(report: Report, lang: "ru" | "en", unsubToken: string, opts
 <tr><td class="bf-pad" style="padding:12px 40px 0 40px;"><div style="border-top:1px solid ${LINE};font-size:0;line-height:0;">&nbsp;</div></td></tr>`
     : "";
 
-  // 5. Full sections
+  // 5. One section in full
   const altFor = (caption: string, sec: Section): string => {
     for (const cand of [cleanCaption(caption), cleanCaption(sec.headline), title]) {
       if (cand && !hasGarbageMarker(cand)) return cand.slice(0, CAPTION_MAX_ALT);
     }
     return "";
   };
-  const fullHtml = full.map(({ sec, num }, idx) => {
+  const storyHtml = layout.story ? ((sec: Section) => {
     const headline = cleanText(sec.headline);
-    const charts = (sec.charts || []).filter(ch => safeUrl(ch.url));
-    const textRow = `<tr><td class="bf-pad" style="padding:${idx === 0 ? 28 : 44}px 40px 0 40px;">
-  <div style="${rubricStyle(GREEN).replace("text-transform:uppercase;", "")}margin-bottom:8px;">${escapeHtml(num)}</div>
+    const textRow = `<tr><td class="bf-pad" style="padding:28px 40px 0 40px;">
+  <div style="${rubricStyle(GREEN, 11)}margin-bottom:8px;">${escapeHtml(t.story_label)}</div>
   ${headline ? `<h2 style="margin:0 0 14px 0;font-family:${SANS};font-size:21px;line-height:1.35;font-weight:700;color:${INK};">${escapeHtml(headline)}</h2>` : ""}
   ${paragraphsHtml(sec.body || "", 15, 1.7, TEXT)}
 </td></tr>`;
-    const chartRows = charts.map((ch, i) =>
+    const chartRows = (sec.charts || []).filter(ch => safeUrl(ch.url)).map((ch, i) =>
       `<tr><td class="bf-pad" style="padding:${i === 0 ? 4 : 12}px 40px 0 40px;"><a href="${ctaAttr}">${imgHtml(safeUrl(ch.url), 518, altFor(ch.caption, sec), true)}</a></td></tr>`
-    ).join("\n");
-    return textRow + (chartRows ? "\n" + chartRows : "");
-  }).join("\n");
+    );
+    return [textRow, ...chartRows].join("\n");
+  })(layout.story) : "";
 
   // 5a. Key takeaway
   const conclusionHtml = layout.conclusion
-    ? calloutHtml(GREEN, t.conclusion, GREEN, cleanText(layout.conclusion.headline), paragraphsHtml(layout.conclusion.body || "", 15, 1.7, TEXT), "", 36)
+    ? calloutHtml(GREEN, t.conclusion, GREEN, cleanText(layout.conclusion.headline), paragraphsHtml(layout.conclusion.body || "", 15, 1.7, TEXT), 36)
     : "";
 
-  // 6. Also in this issue
-  const restHtml = rest.length === 0 ? "" : `<tr><td class="bf-pad" style="padding:36px 40px 0 40px;">
-  <div style="${rubricStyle(MUTED)}margin-bottom:6px;">${escapeHtml(t.more_title)}</div>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
-${rest.map(({ sec, num }, i) => {
-    const last = i === rest.length - 1;
-    const border = last ? "" : `border-bottom:1px solid ${LINE};`;
-    const h = cleanText(sec.headline) || fallbackHeadline(sec);
-    return `<tr>
-<td width="40" valign="top" style="padding:13px 6px 13px 0;${border}font-family:${MONO};font-size:13px;font-weight:bold;color:${GREEN};white-space:nowrap;">${escapeHtml(num.split(" · ")[0])}</td>
-<td valign="top" style="padding:12px 0;${border}font-family:${SANS};font-size:15px;line-height:1.45;color:${INK};"><a href="${ctaAttr}" style="color:${INK};text-decoration:none;">${escapeHtml(h)}</a></td>
+  // 6. What else is inside: headlines only, no links
+  const inside = insideList(layout);
+  const bullet = (h: string, color: string) => `<tr>
+<td width="18" valign="top" style="padding:5px 0;font-family:${SANS};font-size:15px;line-height:1.5;color:${color};">•</td>
+<td valign="top" style="padding:5px 0;font-family:${SANS};font-size:15px;line-height:1.5;color:${color};">${escapeHtml(h)}</td>
 </tr>`;
-  }).join("\n")}
+  const insideHtml = inside.shown.length === 0 ? "" : `<tr><td class="bf-pad" style="padding:28px 40px 0 40px;">
+  <div style="font-family:${SANS};font-size:16px;line-height:1.5;font-weight:700;color:${INK};margin-bottom:8px;">${escapeHtml(t.inside(layout.total, !!layout.story))}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+${inside.shown.map(h => bullet(h, TEXT)).join("\n")}${inside.more ? "\n" + bullet(t.inside_more(inside.more), MUTED) : ""}
   </table>
 </td></tr>`;
 
-  // 7. For members (closed sections)
-  let teaserIdx = 0;
-  const teasersHtml = layout.closed.map(sec => {
-    const label = cleanText(sec.headline) || cleanText(sec.section_label);
-    if (!label || !/\p{L}/u.test(label)) return "";
-    const link = `<div style="padding:0 0 14px 0;"><a href="${ctaAttr}" style="font-family:${SANS};font-size:14px;color:${INK};text-decoration:underline;">${escapeHtml(t.members_link)}</a></div>`;
-    return calloutHtml(GOLD, t.members_label, MUTED, label, "", link, teaserIdx++ === 0 ? 28 : 12);
-  }).filter(Boolean).join("\n");
-
-  // 8. Buttons
+  // 7. Buttons
   const btnFont = `font-family:${SANS};font-size:15px;font-weight:700;text-decoration:none;display:block;padding:13px 28px;`;
   const buttonsHtml = `<tr><td class="bf-pad" align="center" style="padding:32px 40px 0 40px;">
   <table role="presentation" class="bf-btns" cellpadding="0" cellspacing="0" border="0" align="center" style="border-collapse:separate;"><tr>
     <td class="bf-btn-cell" align="center" bgcolor="${INK}" style="background:${INK};border:1px solid ${INK};border-radius:4px;"><a href="${ctaAttr}" style="${btnFont}color:#ffffff;">${escapeHtml(t.btn_read)}</a></td>
-    <td class="bf-btn-gap" width="12" style="font-size:0;line-height:0;">&nbsp;</td>
-    <td class="bf-btn-cell" align="center" bgcolor="${PAPER}" style="background:${PAPER};border:1px solid ${BTN2_BORDER};border-radius:4px;"><a href="${TG_BOT_URL}" style="${btnFont}color:${INK};">${escapeHtml(t.btn_tg)}</a></td>
-  </tr></table>
+${pdfAttr ? `    <td class="bf-btn-gap" width="12" style="font-size:0;line-height:0;">&nbsp;</td>
+    <td class="bf-btn-cell" align="center" bgcolor="${PAPER}" style="background:${PAPER};border:1px solid ${BTN2_BORDER};border-radius:4px;"><a href="${pdfAttr}" style="${btnFont}color:${INK};">${escapeHtml(t.btn_pdf)}</a></td>
+` : ""}  </tr></table>
+  ${segment === "leads" && layout.hasClosed ? `<div style="font-family:${SANS};font-size:13px;line-height:1.6;color:${MUTED};margin-top:14px;">${escapeHtml(t.access_note)}</div>` : ""}
 </td></tr>`;
 
-  // 9. Disclaimer
+  // 8. Disclaimer
   const disclaimerHtml = `<tr><td class="bf-pad" style="padding:28px 40px 32px 40px;">
   <div style="font-family:${SANS};font-size:12px;line-height:1.6;color:${DISCLAIMER_COLOR};">${escapeHtml(t.disclaimer_text)}</div>
 </td></tr>`;
 
-  // 10. Footer
+  // 9. Footer
   const dot = ` &nbsp;·&nbsp; `;
   const fl = (href: string, label: string, color: string, underline: boolean) =>
     `<a href="${escapeHtml(href)}" style="color:${color};text-decoration:${underline ? "underline" : "none"};">${escapeHtml(label)}</a>`;
   const footerHtml = `<tr><td class="bf-pad" align="center" bgcolor="${INK}" style="background:${INK};padding:30px 40px;">
   <div style="font-family:${MONO};font-size:15px;font-weight:bold;color:${ON_DARK};margin-bottom:14px;">BELFED_<span style="font-size:10px;font-weight:normal;letter-spacing:3px;color:${ON_DARK_MUTED};">&nbsp;&nbsp;ANALYTICS</span></div>
   <div style="font-family:${SANS};font-size:13px;line-height:1.6;color:${ON_DARK};margin-bottom:16px;">
-    ${fl(t.tg_channel, "Telegram", ON_DARK, false)}${dot}${fl("https://x.com/art_the_trader", "X", ON_DARK, false)}${dot}${fl("https://www.tradingview.com/u/BelFed_Analytics/", "TradingView", ON_DARK, false)}${dot}${fl(SITE_HOST[lang], t.site_label, ON_DARK, false)}
+    ${fl(t.tg_channel, "Telegram", ON_DARK, false)}${dot}${fl("https://www.youtube.com/@belfed", "YouTube", ON_DARK, false)}${dot}${fl("https://www.tradingview.com/u/BelFed_Analytics/", "TradingView", ON_DARK, false)}${dot}${fl(SITE_HOST[lang], t.site_label, ON_DARK, false)}
   </div>
   <div style="font-family:${SANS};font-size:12px;line-height:1.7;color:${ON_DARK_MUTED};">
     ${escapeHtml(t.footer_subscribed)}<br>
@@ -552,19 +568,17 @@ ${coverHtml}
 ${titleHtml}
 <!-- 4. lead -->
 ${leadHtml}
-<!-- 5. full sections -->
-${fullHtml}
+<!-- 5. story -->
+${storyHtml}
 <!-- 5a. key takeaway -->
 ${conclusionHtml}
-<!-- 6. also in this issue -->
-${restHtml}
-<!-- 7. for members -->
-${teasersHtml}
-<!-- 8. buttons -->
+<!-- 6. inside -->
+${insideHtml}
+<!-- 7. buttons -->
 ${buttonsHtml}
-<!-- 9. disclaimer -->
+<!-- 8. disclaimer -->
 ${disclaimerHtml}
-<!-- 10. footer -->
+<!-- 9. footer -->
 ${footerHtml}
 
 </table>
@@ -573,8 +587,8 @@ ${footerHtml}
 </body>
 </html>`;
 
-  const text = renderText(report, lang, layout, ctaUrl, unsubUrl);
-  return { html, subject, preheader, text, warnings: lintReport(report, lang) };
+  const text = renderText(report, lang, segment, layout, ctaUrl, unsubUrl);
+  return { html, subject, preheader, text, warnings: lintReport(report, lang, segment) };
 }
 
 async function fetchReport(supabase: ReturnType<typeof createClient<any>>, reportId: string, lang: "ru" | "en"): Promise<Report | null> {
@@ -652,6 +666,10 @@ Deno.serve(async (req: Request) => {
     const reportId: string = body.report_id;
     const language: "ru" | "en" = body.language === "en" ? "en" : "ru";
     const unsubToken: string = body.unsubscribe_token || "{{UNSUBSCRIBE_TOKEN}}";
+    // The function is reachable without a login. The premium version contains text of closed
+    // sections, so only a server call with the service key gets it.
+    const trusted = req.headers.get("authorization") === `Bearer ${SERVICE_ROLE}`;
+    const segment: Segment = body.segment === "premium" && trusted ? "premium" : "leads";
 
     if (!reportId) {
       return new Response(JSON.stringify({ ok: false, error: "report_id required" }), {
@@ -669,7 +687,7 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    const { html, subject, preheader, text, warnings } = renderEmail(report, language, unsubToken);
+    const { html, subject, preheader, text, warnings } = renderEmail(report, language, unsubToken, { segment });
 
     return new Response(JSON.stringify({ ok: true, html, subject, preheader, text, warnings }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },

@@ -151,12 +151,13 @@ assert.match(mig, /where id = 'analysis-images'\s*\n\s*and allowed_mime_types is
   assert.match(src, /pdfHref \? `<a class="btn sm ghost" href="\$\{attr\(pdfHref\)\}"/);
 }
 
-// ---------- analytics-email-render: PDF link in the title meta line ----------
+// ---------- analytics-email-render: PDF button, never offered to leads of a closed report ----------
 {
   const src = fs.readFileSync(path.join(root, 'supabase/functions/analytics-email-render/index.ts'), 'utf8');
   assert.match(src, /pdf_url_ru, pdf_url_en, status/);
   assert.match(src, /pdf_url: r\[`pdf_url_\$\{lang\}`\] \|\| null/);
-  assert.match(src, /pdfAttr \? ` &nbsp;·&nbsp; <a href="\$\{pdfAttr\}"/);
+  assert.match(src, /const pdfAttr = segment === "premium" \|\| !layout\.hasClosed \? /);
+  assert.match(src, /\$\{pdfAttr \? `[\s\S]*?<a href="\$\{pdfAttr\}"/);
 }
 
 // ---------- Member + public surfaces ----------
