@@ -10,8 +10,8 @@ const CODE_RE = /^[a-z0-9_]{1,40}$/;
 export const CONSENT_VERSION = "research_signup_v1_2026-12-22";
 // Must match the checkbox label in research-signup.js (stored as proof of consent).
 export const CONSENT_TEXT = {
-  ru: "Я согласен получать на email бесплатные исследования BelFed Analytics. Отписаться можно в один клик в любом письме.",
-  en: "I agree to receive free Belfed Analytics research by email. I can unsubscribe in one click from any email.",
+  ru: "Даю согласие получать на email бесплатные исследования BelFed Analytics. Отписаться можно в один клик в любом письме.",
+  en: "I agree to receive free BelFed Analytics research by email. You can unsubscribe in one click from any email.",
 };
 
 const ORIGINS = ["https://belfed.ru", "https://www.belfed.ru", "https://belfed.com", "https://www.belfed.com"];
