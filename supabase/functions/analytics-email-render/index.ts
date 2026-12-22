@@ -522,7 +522,7 @@ ${pdfAttr ? `    <td class="bf-btn-gap" width="12" style="font-size:0;line-heigh
   const footerHtml = `<tr><td class="bf-pad" align="center" bgcolor="${INK}" style="background:${INK};padding:30px 40px;">
   <div style="font-family:${MONO};font-size:15px;font-weight:bold;color:${ON_DARK};margin-bottom:14px;">BELFED_<span style="font-size:10px;font-weight:normal;letter-spacing:3px;color:${ON_DARK_MUTED};">&nbsp;&nbsp;ANALYTICS</span></div>
   <div style="font-family:${SANS};font-size:13px;line-height:1.6;color:${ON_DARK};margin-bottom:16px;">
-    ${fl(t.tg_channel, "Telegram", ON_DARK, false)}${dot}${fl("https://x.com/art_the_trader", "X", ON_DARK, false)}${dot}${fl("https://www.tradingview.com/u/BelFed_Analytics/", "TradingView", ON_DARK, false)}${dot}${fl(SITE_HOST[lang], t.site_label, ON_DARK, false)}
+    ${fl(t.tg_channel, "Telegram", ON_DARK, false)}${dot}${fl("https://www.youtube.com/@belfed", "YouTube", ON_DARK, false)}${dot}${fl("https://www.tradingview.com/u/BelFed_Analytics/", "TradingView", ON_DARK, false)}${dot}${fl(SITE_HOST[lang], t.site_label, ON_DARK, false)}
   </div>
   <div style="font-family:${SANS};font-size:12px;line-height:1.7;color:${ON_DARK_MUTED};">
     ${escapeHtml(t.footer_subscribed)}<br>

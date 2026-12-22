@@ -116,6 +116,8 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
     assert.ok(!html.includes('account.html') && !html.includes('supabase.co/functions/v1/email-unsubscribe'), `${lang}: old links`);
     assert.ok(!html.includes('t.me/BelfedBot'), `${lang}: no bot button`);
     assert.ok(html.includes(lang === 'ru' ? 'https://t.me/BelFedFreeRU' : 'https://t.me/BelFedFreeEN'), `${lang}: channel link`);
+    assert.ok(html.includes('https://www.youtube.com/@belfed'), `${lang}: YouTube link`);
+    assert.ok(!/x\.com|threads\.(net|com)|instagram\.com/.test(html), `${lang}: no links to X or Meta networks`);
     // 16. Token placeholder is substituted everywhere (subscribe link + language switch)
     assert.equal(count(html, /\{\{UNSUBSCRIBE_TOKEN\}\}/g), 2, `${lang}: placeholder in unsubscribe and language links`);
     assert.ok(!html.replaceAll('{{UNSUBSCRIBE_TOKEN}}', encodeURIComponent('abc/123+')).includes('{{UNSUBSCRIBE_TOKEN}}'));
