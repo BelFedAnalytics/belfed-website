@@ -1,4 +1,4 @@
-// Tests for the redesigned report email (analytics-email-render v16, analytics-email-send v15).
+// Tests for the redesigned report email (analytics-email-render v18, analytics-email-send v16).
 // Style follows tests/report-covers-edge.cjs: the edge function source is transpiled with
 // typescript and executed in a vm with the import lines stripped. No network, no database.
 // Run from the repo root: node tests/analytics-email-template.test.cjs
@@ -28,11 +28,12 @@ const run = (ctx, code) => vm.runInContext(code, ctx);
 const plain = v => JSON.parse(JSON.stringify(v));
 
 const email = load('analytics-email-render');
-async function build(lang, options = {}, fullSections) {
-  email.db = makeDb(rows(options));
+async function build(lang, options = {}, segment = 'leads', change) {
+  const data = rows(options); if (change) change(data);
+  email.db = makeDb(data);
   email.lang = lang;
   email.report = await run(email, 'fetchReport(db, "fixture-report", lang)');
-  email.opts = fullSections ? { fullSections } : {};
+  email.opts = { segment };
   return plain(run(email, 'renderEmail(report, lang, "{{UNSUBSCRIBE_TOKEN}}", opts)'));
 }
 const visibleText = html => html.replace(/<style[\s\S]*?<\/style>/g, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ');
@@ -65,26 +66,26 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
   assert.equal(run(email, 'isEmptySection({headline:"",body:"",charts:[{url:"u",url_en:"",caption:""}]})'), false);
   assert.equal(run(email, 'readingMinutes({subtitle:"",sections:[]})'), 1, 'minimum 1 minute');
   const words = n => Array.from({ length: n }, () => 'слово').join(' ');
-  assert.equal(run(email, `readingMinutes({subtitle:${JSON.stringify(words(360))},sections:[{is_public:true,headline:"",body:${JSON.stringify(words(540))}},{is_public:false,headline:"",body:${JSON.stringify(words(9000))}}]})`), 5, '900 words / 180, closed sections ignored');
+  assert.equal(run(email, `readingMinutes({subtitle:${JSON.stringify(words(360))},sections:[{is_public:true,headline:"",body:${JSON.stringify(words(540))}},{is_public:false,headline:"",body:${JSON.stringify(words(9000))}}]})`), 55, 'the whole report, closed sections included');
 
-  // ── Fixture, RU and EN, digest mode ───────────────────────────
+  // ── Fixture, RU and EN, leads version ───────────────────────────
   const ru = await build('ru', { noCover: false });
   const en = await build('en', { noCover: false });
   for (const [lang, out] of [['ru', ru], ['en', en]]) {
     const { html } = out;
     // 1. Block order
-    const order = ['<!-- 1. header', '<!-- 2. cover', '<!-- 3. title', '<!-- 4. lead', '<!-- 5. full', '<!-- 6. also', '<!-- 7. for members', '<!-- 8. buttons', '<!-- 9. disclaimer', '<!-- 10. footer'].map(m => html.indexOf(m));
+    const order = ['<!-- 1. header', '<!-- 2. cover', '<!-- 3. title', '<!-- 4. lead', '<!-- 5. story', '<!-- 6. inside', '<!-- 7. buttons', '<!-- 8. disclaimer', '<!-- 9. footer'].map(m => html.indexOf(m));
     assert.ok(order.every((v, i) => v >= 0 && (i === 0 || v > order[i - 1])), `${lang}: blocks in order`);
-    // 2. Courier only in section numbers, rubrics and the wordmark
+    // 2. Courier only in rubrics and the wordmark
     const monoRe = /<(div|td|span)\b[^>]*Courier[^>]*>([\s\S]*?)<\/\1>/g;
     let m, monoCount = 0;
-    const allowed = new Set(['Еженедельная аналитика', 'Weekly Analytics', 'Ещё в выпуске', 'Also in this issue', 'Для подписчиков', 'For members', 'Главный вывод', 'Key takeaway', 'BELFED_ ANALYTICS', 'BELFED_']);
+    const allowed = new Set(['Еженедельная аналитика', 'Weekly Analytics', 'Разбор из выпуска', 'From this issue', 'Главный вывод', 'Key takeaway', 'BELFED_ ANALYTICS', 'BELFED_']);
     while ((m = monoRe.exec(html))) {
       monoCount++;
       const text = unesc(visibleText(m[2])).trim();
-      assert.ok(/^\d{2}( · .+)?$/.test(text) || allowed.has(text), `${lang}: Courier used for "${text}"`);
+      assert.ok(allowed.has(text), `${lang}: Courier used for "${text}"`);
     }
-    assert.ok(monoCount >= 12, `${lang}: mono elements found (${monoCount})`);
+    assert.ok(monoCount >= 3, `${lang}: mono elements found (${monoCount})`);
     assert.ok(!/<body[^>]*Courier|<p [^>]*Courier|<h[12][^>]*Courier|<a [^>]*Courier/.test(html), `${lang}: no Courier on body text, headings and links`);
     // 3. Legacy decoration is gone
     assert.ok(!/dashed|dotted/.test(html), `${lang}: no dashed borders`);
@@ -92,18 +93,18 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
     assert.ok(!/\/\/ [A-ZА-Я]/.test(visibleText(html)), `${lang}: no "//" rubrics`);
     assert.ok(!/>\s*(earnings|sp500|ai)\s*</i.test(html), `${lang}: no tag chips`);
     assert.ok(!/font-style:italic/.test(html), `${lang}: no italic captions`);
-    // 6. Digest: one section in full, nine in the list, numbers 01..10, no "010"
+    // 6. One section in full, five headlines, the rest as a number. No numbering, no links in the list
     assert.equal(count(html, /<h2\b/g), 1, `${lang}: one full section`);
-    const listNums = [...html.matchAll(/width="40"[^>]*>(\d{2})</g)].map(x => x[1]);
-    assert.deepEqual(listNums, ['02', '03', '04', '05', '06', '07', '08', '09', '10'], `${lang}: list numbers`);
-    assert.ok(html.includes('>01</div>'), `${lang}: first section number 01`);
-    assert.ok(!/>\s*010\s*</.test(html) && !/010/.test(visibleText(html)), `${lang}: no "010"`);
-    assert.ok(!/>\d{2}\s{2,}</.test(html), `${lang}: no trailing spaces in numbers`);
-    // 7. Closed section: teaser only
-    const label = lang === 'ru' ? 'Структура тренда и наши ожидания по SMH' : 'Trend structure and our SMH outlook';
-    assert.equal(count(html, new RegExp(label, 'g')), 1, `${lang}: one teaser`);
-    assert.ok(html.includes(lang === 'ru' ? 'Для подписчиков' : 'For members'));
-    assert.ok(html.includes(lang === 'ru' ? 'Открыть разбор →' : 'Open the analysis →'));
+    const inside = html.split('<!-- 6. inside -->')[1].split('<!-- 7.')[0];
+    assert.equal(count(inside, />•</g), 6, `${lang}: five headlines and "more"`);
+    assert.ok(inside.includes(lang === 'ru' ? 'В выпуске 11 разборов. Ещё внутри:' : 'This issue has 11 analyses. Also inside:'), `${lang}: honest total`);
+    assert.ok(inside.includes(lang === 'ru' ? '>и ещё 5<' : '>and 5 more<'));
+    assert.ok(!/<a\b/.test(inside), `${lang}: no links in the list`);
+    // 7. The whole email links to the report four times: cover, "read on the site", chart, button
+    assert.equal(count(html, /analytics-view\.html\?slug=/g), 4, `${lang}: report links`);
+    assert.ok(!/Для подписчиков|For members|Открыть разбор|Open the analysis/.test(html), `${lang}: no per-section labels`);
+    assert.equal(count(html, /class="bf-btn-cell"/g), 1, `${lang}: one button`);
+    assert.ok(html.includes(lang === 'ru' ? 'Новым читателям 14 дней бесплатно.' : 'New readers get the first 14 days free.'), `${lang}: access note for leads`);
     // 12. No marker in the HTML, alt <= 160
     for (const marker of MARKERS) assert.ok(!html.toLowerCase().includes(marker.toLowerCase()), `${lang}: marker "${marker}" in html`);
     const alts = [...html.matchAll(/ alt="([^"]*)"/g)].map(x => unesc(x[1]));
@@ -113,7 +114,7 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
     assert.ok(html.includes(`${lang === 'ru' ? 'https://belfed.ru' : 'https://belfed.com'}/members.html#email`), `${lang}: settings link`);
     assert.ok(html.includes(`${lang === 'ru' ? 'https://belfed.ru' : 'https://belfed.com'}/unsubscribe.html?token=`), `${lang}: unsubscribe link`);
     assert.ok(!html.includes('account.html') && !html.includes('supabase.co/functions/v1/email-unsubscribe'), `${lang}: old links`);
-    assert.ok(html.includes('https://t.me/BelfedBot'), `${lang}: Telegram bot link unchanged`);
+    assert.ok(!html.includes('t.me/BelfedBot'), `${lang}: no bot button`);
     assert.ok(html.includes(lang === 'ru' ? 'https://t.me/BelFedFreeRU' : 'https://t.me/BelFedFreeEN'), `${lang}: channel link`);
     // 16. Token placeholder is substituted everywhere (subscribe link + language switch)
     assert.equal(count(html, /\{\{UNSUBSCRIBE_TOKEN\}\}/g), 2, `${lang}: placeholder in unsubscribe and language links`);
@@ -121,14 +122,14 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
     assert.ok(!html.includes('%7B%7B'), `${lang}: placeholder is not URL-encoded`);
     assert.ok(out.text.includes('{{UNSUBSCRIBE_TOKEN}}') && !out.text.includes('%7B%7B'), `${lang}: placeholder in text version`);
     // 17. Size
-    assert.ok(Buffer.byteLength(html) < 30 * 1024, `${lang}: digest < 30 KB (${Buffer.byteLength(html)})`);
+    assert.ok(Buffer.byteLength(html) < 16 * 1024, `${lang}: < 16 KB (${Buffer.byteLength(html)})`);
     // 4. HTML requirements (З4)
     assert.ok(html.includes('<meta name="color-scheme" content="light only">') && html.includes('<meta name="supported-color-schemes" content="light only">'));
     assert.ok(!/<script|position\s*:|display\s*:\s*(flex|grid)|background-image|@font-face|@import|<link/i.test(html), `${lang}: forbidden constructs`);
     assert.ok(/@media only screen and \(max-width:620px\)/.test(html) && /\.bf-h1 \{ font-size:24px/.test(html) && /\.bf-btn-cell \{ display:block/.test(html));
     assert.ok(count(html, /<img\b/g) >= 2);
     for (const img of html.match(/<img\b[^>]*>/g)) assert.ok(/ width="\d+"/.test(img) && /style="width:100%;max-width:\d+px;height:auto;display:block/.test(img) && / alt="[^"]+"/.test(img), `${lang}: img attributes: ${img.slice(0, 80)}`);
-    assert.equal(count(html, /bgcolor="#0a0a0a"/g) >= 4, true, 'bgcolor on header, footer and primary button');
+    assert.equal(count(html, /bgcolor="#0a0a0a"/g) >= 3, true, 'bgcolor on header, footer and primary button');
     assert.ok(/border-collapse:separate/.test(html) && /border-radius:4px/.test(html), 'buttons table');
     assert.ok(!/https?:\/\/[^"']*\.(woff2?|ttf)/i.test(html));
   }
@@ -142,8 +143,8 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
   assert.ok(ru.html.includes('Еженедельная аналитика') && en.html.includes('Weekly Analytics'));
   assert.ok(/\d+ мин чтения/.test(ru.html) && /\d+ min read/.test(en.html));
   assert.ok(ru.html.includes('Читать на сайте') && en.html.includes('Read on the site'));
-  assert.ok(ru.html.includes('Читать полностью') && ru.html.includes('Открыть в Telegram'));
-  assert.ok(en.html.includes('Read the full report') && en.html.includes('Open in Telegram'));
+  assert.ok(ru.html.includes('Читать отчёт целиком') && !ru.html.includes('Открыть в Telegram'));
+  assert.ok(en.html.includes('Read the full report') && !en.html.includes('Open in Telegram'));
   assert.ok(ru.html.includes('Материалы носят информационно-аналитический характер и не являются индивидуальной инвестиционной рекомендацией. BelFed не несёт ответственности за решения, принятые на основании этих данных. Прошлые результаты не гарантируют будущих.'), 'disclaimer text is unchanged');
   assert.ok(ru.preheader.length <= 150 && ru.preheader.startsWith('Десять компаний'));
 
@@ -175,7 +176,7 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
   email.db = makeDb(rows({ clean: true })); email.lang = 'ru'; email.report = await run(email, 'fetchReport(db, "x", lang)');
   assert.ok(lint({ title_own: '' }).includes('empty_title'));
   assert.ok(lint({ sections: [] }).includes('no_sections'));
-  assert.ok(lint({ sections: plain(email.report).sections.map(s => ({ ...s, is_public: false })) }).includes('no_sections'));
+  assert.ok(!lint({ sections: plain(email.report).sections.map(s => ({ ...s, is_public: false })) }).includes('no_sections'), 'a fully closed report can be sent');
   const secs = plain(email.report).sections;
   assert.ok(lint({ sections: [{ ...secs[0], headline: '' }] }).includes('missing_headline'));
   assert.ok(lint({ sections: [{ ...secs[0], body: 'я'.repeat(2501) }] }).includes('body_too_long'));
@@ -185,48 +186,63 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
   assert.ok(!lint({ sections: [{ ...secs[0], charts: [{ ...secs[0].charts[0], caption: 'я'.repeat(200) }] }] }).includes('caption_too_long'), '200 chars are allowed');
   assert.ok(lint({ sections: [{ ...secs[0], charts: [{ ...secs[0].charts[0], caption: 'Обычная подпись на русском языке' }] }] }, 'en').includes('caption_wrong_lang'));
 
-  // ── Modes (9, 10, 8) ──────────────────────────────────────────
-  const full99 = await build('ru', {}, 99);
-  assert.equal(count(full99.html, /<h2\b/g), 10, 'FULL_SECTIONS=99: all open sections in full');
-  assert.ok(!full99.html.includes('Ещё в выпуске'), 'FULL_SECTIONS=99: no "Also in this issue"');
-  assert.deepEqual([...full99.html.matchAll(/letter-spacing:2px;color:#3f6b4f;margin-bottom:8px;">(\d{2})</g)].map(x => x[1]), ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10']);
-  assert.equal(count(full99.html, /<img\b/g), 11, 'cover + 10 charts');
-  assert.ok(Buffer.byteLength(full99.html) < 90 * 1024, `full < 90 KB (${Buffer.byteLength(full99.html)})`);
-  // the 2 401-char caption of section 04 becomes a short alt (cut after the source)
-  assert.ok(full99.html.includes('alt="Рентабельность (%): «Великолепная семёрка» против S&amp;P 493 (Источник: Apollo)"'));
-  for (const marker of MARKERS) assert.ok(!full99.html.toLowerCase().includes(marker.toLowerCase()), `full: marker "${marker}" in html`);
-  assert.ok(!/ alt="[^"]{161,}"/.test(full99.html), 'full: alt <= 160');
-  const full99En = await build('en', {}, 99);
-  for (const marker of MARKERS) assert.ok(!full99En.html.toLowerCase().includes(marker.toLowerCase()), `full en: marker "${marker}" in html`);
-  assert.ok(!/ alt="[^"]{161,}"/.test(full99En.html));
-  assert.equal(count(full99En.html, /<h2\b/g), 10);
-  assert.ok(Buffer.byteLength(full99En.html) < 90 * 1024);
-  assert.equal(run(email, 'FULL_SECTIONS'), 1, 'default is the digest');
-
-  const withEmpty = await build('ru', { emptyOpen: true });
-  assert.equal(count(withEmpty.html, /<h2\b/g), 1);
-  assert.ok(!/>11</.test(withEmpty.html), 'empty open section is not printed');
-  assert.deepEqual([...withEmpty.html.matchAll(/width="40"[^>]*>(\d{2})</g)].length, 9);
-
-  // 7. Text of a closed section never reaches the HTML (RU, EN, both modes)
-  for (const lang of ['ru', 'en']) for (const f of [undefined, 99]) {
-    const o = await build(lang, { closedBody: true, conclusion: true }, f);
-    assert.ok(!/SECRET-CLOSED-BODY/.test(o.html + o.text), `${lang}/${f}: closed text leaked`);
-    assert.ok(o.html.includes(lang === 'ru' ? 'Для подписчиков' : 'For members'));
+  // ── Versions for premium and leads ────────────────────────────
+  const SECRET = /SECRET-CLOSED/;
+  const closeAll = data => { for (const sec of data.sections) { sec.is_public = false; sec.body_ru = 'SECRET-CLOSED-RU ' + sec.body_ru; sec.body_en = 'SECRET-CLOSED-EN ' + sec.body_en; } };
+  const withPdf = data => { data.report.pdf_url_ru = data.report.pdf_url_en = 'https://files.invalid/report.pdf?a=1&b=2'; };
+  for (const lang of ['ru', 'en']) {
+    // Text and charts of closed sections never reach leads, in html or text
+    const mixed = await build(lang, { closedBody: true, conclusion: true });
+    assert.ok(!SECRET.test(mixed.html + mixed.text), `${lang}: closed text leaked`);
+    const lead = await build(lang, { clean: true, conclusion: true }, 'leads', closeAll);
+    assert.ok(!SECRET.test(lead.html + lead.text), `${lang}: fully closed report leaked`);
+    assert.equal(count(lead.html, /<h2\b/g), 0, `${lang}: no story`);
+    assert.equal(count(lead.html, /<img\b/g), 1, `${lang}: cover only, no closed charts`);
+    assert.ok(lead.html.includes(lang === 'ru' ? 'Среди них:' : 'Among them:'));
+    assert.deepEqual(lead.warnings.filter(w => w.level === 'error'), [], `${lang}: fully closed report is not blocked`);
+    // Premium readers get a story even from a closed report and no line about access
+    const prem = await build(lang, { clean: true, conclusion: true }, 'premium', closeAll);
+    assert.equal(count(prem.html, /<h2\b/g), 1); assert.equal(count(prem.html, /SECRET-CLOSED/g), 2, `${lang}: story and takeaway`);
+    assert.ok(!/14 дней|14 days|подписчикам|to subscribers/.test(prem.html + prem.text), `${lang}: no access note for premium`);
+    // The PDF holds everything: premium button, no trace for leads of a report with closed sections
+    const pdfPrem = await build(lang, {}, 'premium', withPdf);
+    assert.equal(count(pdfPrem.html, /class="bf-btn-cell"/g), 2); assert.ok(pdfPrem.html.includes('report.pdf?a=1&amp;b=2'));
+    const pdfLead = await build(lang, {}, 'leads', withPdf);
+    assert.ok(!(pdfLead.html + pdfLead.text).includes('report.pdf'), `${lang}: PDF leaked to leads`);
+    const pdfOpen = await build(lang, {}, 'leads', data => { withPdf(data); data.sections = data.sections.filter(x => x.is_public); });
+    assert.ok(pdfOpen.html.includes('report.pdf') && !/14 дней|14 days/.test(pdfOpen.html), `${lang}: a fully open report keeps the PDF`);
   }
+  // The open section is the story even when it is not the first one
+  const picked = await build('ru', {}, 'premium', data => data.sections.forEach((x, i) => { x.is_public = i === 4; }));
+  assert.ok(/<h2[^>]*>Одна только NVIDIA/.test(picked.html) && picked.html.includes('Рост S&amp;P 500 держится'));
+  // List length and Russian plurals
+  const cut = n => data => { data.sections = data.sections.slice(0, n); };
+  assert.ok(!(await build('ru', {}, 'leads', cut(1))).html.includes('В выпуске'), 'single section: no list');
+  const seven = await build('ru', {}, 'leads', cut(7));
+  assert.equal(count(seven.html, />•</g), 6); assert.ok(!seven.html.includes('и ещё'), 'six others are listed in full');
+  assert.deepEqual(plain(run(email, '[1,2,4,5,11,12,14,16,21,22,111].map(n => pluralRu(n,"1","2","5"))')), ['1', '2', '2', '5', '5', '5', '5', '5', '1', '2', '5']);
+  // The named closed section without text (linked post) stays in the list
+  const named = await build('ru', {}, 'leads', data => { data.sections = data.sections.filter((x, i) => i < 2 || !x.is_public); });
+  assert.ok(named.html.includes('Структура тренда и наши ожидания по SMH'));
+  // Junk caption becomes a short alt, markers never reach the reader
+  const junk = await build('ru', {}, 'leads', data => { data.sections = data.sections.slice(3); });
+  assert.ok(junk.html.includes('alt="Рентабельность (%): «Великолепная семёрка» против S&amp;P 493 (Источник: Apollo)"'));
+  for (const marker of MARKERS) assert.ok(!junk.html.toLowerCase().includes(marker.toLowerCase()), `junk: marker "${marker}" in html`);
+  const withEmpty = await build('ru', { emptyOpen: true });
+  assert.ok(withEmpty.html.includes('В выпуске 11 разборов'), 'empty open section is not counted');
   // 5a. key takeaway
   const withConc = await build('ru', { conclusion: true });
   assert.ok(withConc.html.includes('Главный вывод') && withConc.html.includes('Рынок оплачивает идеальный сценарий'));
-  assert.ok(/bgcolor="#3f6b4f"/.test(withConc.html) && /bgcolor="#b8a060"/.test(withConc.html));
-  assert.equal(count(withConc.html, /<h2\b/g), 1, 'takeaway is not numbered');
-  assert.ok(!/>\s*11\s*</.test(withConc.html));
+  assert.ok(/bgcolor="#3f6b4f"/.test(withConc.html));
+  assert.equal(count(withConc.html, /<h2\b/g), 1);
+  assert.ok(withConc.html.includes('В выпуске 11 разборов'), 'takeaway is not counted');
 
   // 10. No cover and no lead: no gaps, wordmark in the header
   const bare = await build('ru', { noCover: true, noLead: true });
   assert.ok(/BELFED_<span[^>]*>&nbsp;&nbsp;ANALYTICS<\/span>/.test(bare.html.split('<!-- 2. cover')[0]), 'wordmark in the header');
-  assert.ok(!bare.html.split('<!-- 5. full')[0].includes('<img'), 'no cover image');
+  assert.ok(!bare.html.split('<!-- 5. story')[0].includes('<img'), 'no cover image');
   assert.ok(!/<p [^>]*><\/p>/.test(bare.html) && !/<td[^>]*>\s*<\/td>/.test(bare.html), 'no empty cells or paragraphs');
-  assert.equal(bare.html.split('<!-- 4. lead -->')[1].split('<!-- 5. full')[0].trim(), '', 'no lead block');
+  assert.equal(bare.html.split('<!-- 4. lead -->')[1].split('<!-- 5. story')[0].trim(), '', 'no lead block');
   assert.equal(bare.preheader, '');
   assert.ok(bare.html.includes('Еженедельная аналитика') && bare.html.includes('8 декабря 2026'));
   assert.ok(/<h1 class="bf-h1"/.test(bare.html) && count(bare.html, /<h2\b/g) === 1);
@@ -257,7 +273,7 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
 
   // Text version (З6)
   assert.ok(ru.text.startsWith('Оценка без права на ошибку: опора на десятерых\n'));
-  assert.ok(ru.text.includes('Десять компаний обеспечивают') && ru.text.includes('01. Рост S&P 500 держится') && ru.text.includes('10. Замедление роста'));
+  assert.ok(ru.text.includes('Десять компаний обеспечивают') && ru.text.includes('Рост S&P 500 держится') && ru.text.includes('- До 70% ожидаемого роста') && ru.text.includes('- и ещё 5') && !ru.text.includes('\n\n\n'));
   assert.ok(ru.text.includes('https://belfed.ru/analytics-view.html?slug=2026-12-08-fixture') && ru.text.includes('Отписаться: https://belfed.ru/unsubscribe.html?token='));
   assert.ok(en.text.includes('Unsubscribe: https://belfed.com/unsubscribe.html?token=') && !/<[a-z]/.test(en.text));
   assert.ok(!MARKERS.some(m => ru.text.includes(m)));
@@ -277,6 +293,12 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
     for (const k of ['html', 'subject', 'preheader', 'text', 'warnings']) assert.ok(k in j, `response has ${k}`);
     assert.ok(Array.isArray(j.warnings));
     assert.ok(!j.html.includes('%7B%7B'));
+    // Premium text only for calls with the service key
+    const closed = rows({ clean: true }); closeAll(closed);
+    const gated = load('analytics-email-render', { createClient: () => makeDb(closed) });
+    const ask = async auth => (await (await gated.handler(new Request('https://t/', { method: 'POST', headers: auth ? { authorization: auth } : {}, body: JSON.stringify({ report_id: 'x', segment: 'premium' }) }))).json()).html;
+    assert.ok(!SECRET.test(await ask()) && !SECRET.test(await ask('Bearer someone')), 'public call never gets closed text');
+    assert.ok(SECRET.test(await ask('Bearer test')), 'server call gets the premium version');
     const bad = await handlerCtx.handler(new Request('https://t/', { method: 'POST', body: '{}' }));
     assert.equal(bad.status, 400); }
 
@@ -288,7 +310,7 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
     const brevo = []; const writes = []; const notices = []; let renderCalls = 0;
     const report = opt.report || { id: 'fixture-report', slug: 's', title_ru: 'Отчёт <A&B>', status: 'published', email_send_to_premium: false, email_send_to_leads: true, email_sent_at: null, email_dispatch_claimed_at: null, email_dispatch_attempts: 0, email_dispatch_error: null };
     const log = opt.log || [];
-    const subs = [
+    const subs = opt.subs || [
       { id: 's1', email: 'reader-ru@mail.invalid', language: 'ru', segment: 'leads', unsubscribe_token: 'fake-token-ru/1', profile_id: null, bounce_count: 0 },
       { id: 's2', email: 'reader-en@mail.invalid', language: 'en', segment: 'leads', unsubscribe_token: 'fake-token-en+2', profile_id: null, bounce_count: 0 },
     ];
@@ -412,10 +434,22 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
   { // Accepted by Brevo but not logged, plus one failure: closed, no blind retry
     const r = await sendScenario({ clean: true }, { source: 'cron', attempt: 1 }, { report: claimed(1), insertFails: true, brevoFailsFor: ['reader-en@mail.invalid'] });
     assert.ok(r.report.email_sent_at); assert.equal(r.notices.length, 1); }
+  { // Each reader gets the version of their audience; test follows the audiences of the report
+    const subs = [['p', 'premium'], ['l', 'leads']].map(([id, segment]) => ({ id, email: `${id}@mail.invalid`, language: 'ru', segment, unsubscribe_token: id, profile_id: null, bounce_count: 0 }));
+    const both = { ...claimed(1), email_send_to_premium: true };
+    const r = await sendScenario({ clean: true }, { source: 'cron', attempt: 1 }, { report: both, subs });
+    const html = id => r.brevo.find(m => m.to[0].email === `${id}@mail.invalid`).htmlContent;
+    assert.equal(r.renderCalls, 4); assert.ok(!html('p').includes('14 дней') && html('l').includes('14 дней'));
+    const t1 = await sendScenario({ clean: true }, { test_email: 'x@mail.invalid' }, { report: { ...both } });
+    const t2 = await sendScenario({ clean: true }, { test_email: 'x@mail.invalid' });
+    assert.ok(!t1.brevo[0].htmlContent.includes('14 дней') && t2.brevo[0].htmlContent.includes('14 дней'));
+    const dup = await sendScenario({}, {}, { report: { ...claimed(1), email_send_to_premium: true, email_dispatch_claimed_at: null }, subs });
+    const keys = dup.json.warnings.map(w => [w.language, w.code, w.section, w.message].join('|'));
+    assert.equal(new Set(keys).size, keys.length, 'warnings are not repeated per audience'); }
   // Unauthorized call is still refused
   { const send = load('analytics-email-send', { createClient: () => ({}) });
     const r = await send.handler(new Request('https://t/', { method: 'POST', body: JSON.stringify({ report_id: 'x' }) }));
     assert.equal(r.status, 401); }
 
-  console.log('Email template: helpers, lint, digest/full modes, closed and empty sections, RU/EN structure, links, token, size, send gate (422 / ignore_lint / test), textContent: PASS');
+  console.log('Email template: helpers, lint, premium/leads versions, closed and empty sections, RU/EN structure, links, token, size, send gate (422 / ignore_lint / test), textContent: PASS');
 })().catch(e => { console.error(e); process.exit(1); });

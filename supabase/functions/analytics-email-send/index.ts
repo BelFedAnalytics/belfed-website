@@ -1,4 +1,4 @@
-// analytics-email-send v15
+// analytics-email-send v16
 // v15: email_sent_at is written only after a complete send. The cron dispatcher claims the report
 //      (email_dispatch_claimed_at) and calls with source:"cron"; attempts 1-3 send, attempt 4 only
 //      reports the failure. A lint block stops the attempts at once. The owner gets a Telegram message.
@@ -33,14 +33,16 @@ const corsHeaders = {
 interface LintIssue { level: "error" | "warn"; code: string; section: string | null; message: string; language?: "ru" | "en" }
 interface RenderResult { html: string; subject: string; preheader: string; text: string; warnings: LintIssue[]; }
 
-async function renderForLanguage(reportId: string, language: "ru" | "en", unsubToken: string): Promise<RenderResult> {
+type Segment = "premium" | "leads";
+
+async function renderForLanguage(reportId: string, language: "ru" | "en", segment: Segment, unsubToken: string): Promise<RenderResult> {
   const r = await fetch(RENDER_URL, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "Authorization": `Bearer ${SERVICE_ROLE}`,
     },
-    body: JSON.stringify({ report_id: reportId, language, unsubscribe_token: unsubToken }),
+    body: JSON.stringify({ report_id: reportId, language, segment, unsubscribe_token: unsubToken }),
   });
   if (!r.ok) throw new Error(`render failed: ${r.status} ${await r.text()}`);
   const j = await r.json();
@@ -304,7 +306,9 @@ Deno.serve(async (req: Request) => {
 
     if (testEmail) {
       const lang: "ru" | "en" = body.language === "en" ? "en" : "ru";
-      const rendered = await renderForLanguage(reportId, lang, "test-preview");
+      // The test shows the version real readers get; premium wins when both audiences are on.
+      const testSegment: Segment = audiences.has("leads") && !audiences.has("premium") ? "leads" : "premium";
+      const rendered = await renderForLanguage(reportId, lang, testSegment, "test-preview");
       const send = await sendViaBrevo({
         toEmail: testEmail,
         subject: `[TEST] ${rendered.subject}`,
@@ -379,21 +383,28 @@ Deno.serve(async (req: Request) => {
       await patchReport({ email_dispatch_error: code.slice(0, 300), ...(fromCron ? {} : { email_dispatch_claimed_at: null }) });
     };
 
-    // Content lint gate: render both languages before touching subscribers or Brevo.
+    // Content lint gate: render both languages for every audience before touching subscribers or Brevo.
     // Any "error" blocks the whole send unless ignore_lint:true is passed explicitly.
     const ignoreLint: boolean = body.ignore_lint === true;
     const renderCache: Record<string, RenderResult> = {};
-    async function getRenderedFor(lang: "ru" | "en"): Promise<RenderResult> {
-      if (!renderCache[lang]) {
-        renderCache[lang] = await renderForLanguage(reportId, lang, "{{UNSUBSCRIBE_TOKEN}}");
+    async function getRenderedFor(lang: "ru" | "en", segment: Segment): Promise<RenderResult> {
+      const key = `${lang}:${segment}`;
+      if (!renderCache[key]) {
+        renderCache[key] = await renderForLanguage(reportId, lang, segment, "{{UNSUBSCRIBE_TOKEN}}");
       }
-      return renderCache[lang];
+      return renderCache[key];
     }
 
     const lintWarnings: LintIssue[] = [];
-    for (const l of ["ru", "en"] as const) {
-      const r = await getRenderedFor(l);
-      for (const w of r.warnings) lintWarnings.push({ ...w, language: l });
+    const seenWarnings = new Set<string>();
+    for (const l of ["ru", "en"] as const) for (const segment of audiences) {
+      const r = await getRenderedFor(l, segment);
+      for (const w of r.warnings) {
+        const key = [l, w.code, w.section, w.message].join("|");
+        if (seenWarnings.has(key)) continue;
+        seenWarnings.add(key);
+        lintWarnings.push({ ...w, language: l });
+      }
     }
     const lintHasErrors = lintWarnings.some((w) => w.level === "error");
     if (lintHasErrors && !ignoreLint) {
@@ -468,7 +479,7 @@ Deno.serve(async (req: Request) => {
         const sub = targets[i];
         try {
           const lang: "ru" | "en" = sub.language === "en" ? "en" : "ru";
-          const base = await getRenderedFor(lang);
+          const base = await getRenderedFor(lang, sub.segment === "premium" ? "premium" : "leads");
           const personalizedHtml = base.html.replaceAll("{{UNSUBSCRIBE_TOKEN}}", encodeURIComponent(sub.unsubscribe_token));
 
           const res = await sendViaBrevo({
