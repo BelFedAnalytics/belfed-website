@@ -1,4 +1,4 @@
-// Tests for the redesigned report email (analytics-email-render v16, analytics-email-send v14).
+// Tests for the redesigned report email (analytics-email-render v16, analytics-email-send v15).
 // Style follows tests/report-covers-edge.cjs: the edge function source is transpiled with
 // typescript and executed in a vm with the import lines stripped. No network, no database.
 // Run from the repo root: node tests/analytics-email-template.test.cjs
@@ -17,7 +17,7 @@ function load(name, extra = {}) {
   assert.equal(result.diagnostics.length, 0, `${name}: TypeScript syntax`);
   const ctx = vm.createContext({
     Deno: { env: { get: k => k === 'SUPABASE_URL' ? 'https://obujqvqqmyfcfflhqvud.supabase.co' : 'test' }, serve: h => ctx.handler = h },
-    createClient: () => ({}), Response, Request, URL, URLSearchParams, TextEncoder,
+    createClient: () => ({}), Response, AbortSignal, Request, URL, URLSearchParams, TextEncoder,
     console, fetch: () => { throw Error('Unexpected external request'); },
     ...extra,
   });
@@ -281,31 +281,54 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
     assert.equal(bad.status, 400); }
 
   // ── analytics-email-send (14, З5, З6) ─────────────────────────
-  async function sendScenario(fixtureOptions, body) {
+  // The report row and the sent log live between calls, so retries can be checked end to end.
+  async function sendScenario(fixtureOptions, body, opt = {}) {
     const data = rows(fixtureOptions);
     const renderCtx = load('analytics-email-render', { createClient: () => makeDb(data) });
-    const brevo = []; const writes = []; let renderCalls = 0;
+    const brevo = []; const writes = []; const notices = []; let renderCalls = 0;
+    const report = opt.report || { id: 'fixture-report', slug: 's', title_ru: 'Отчёт <A&B>', status: 'published', email_send_to_premium: false, email_send_to_leads: true, email_sent_at: null, email_dispatch_claimed_at: null, email_dispatch_attempts: 0, email_dispatch_error: null };
+    const log = opt.log || [];
     const subs = [
       { id: 's1', email: 'reader-ru@mail.invalid', language: 'ru', segment: 'leads', unsubscribe_token: 'fake-token-ru/1', profile_id: null, bounce_count: 0 },
       { id: 's2', email: 'reader-en@mail.invalid', language: 'en', segment: 'leads', unsubscribe_token: 'fake-token-en+2', profile_id: null, bounce_count: 0 },
     ];
-    const chain = res => { const o = { eq: () => o, in: () => o, is: () => o, order: () => o, limit: () => o, select: () => o, then: (f, r) => Promise.resolve(res).then(f, r) }; return o; };
+    const chain = res => { const o = { then: (f, r) => Promise.resolve(res).then(f, r) }; for (const m of ['eq', 'in', 'is', 'not', 'order', 'limit', 'select', 'maybeSingle', 'single']) o[m] = () => o; return o; };
     const db = { from: table => ({
-      select: () => table === 'analytics_reports' ? { eq: () => ({ single: async () => ({ data: { id: 'fixture-report', slug: 's', status: 'published', email_send_to_premium: false, email_send_to_leads: true, email_sent_at: null } }) }) }
-        : table === 'email_subscribers' ? chain({ data: subs }) : chain({ data: [] }),
-      insert: async r => { writes.push([table, 'insert']); return {}; },
-      update: () => { writes.push([table, 'update']); return { eq: async () => ({}) }; },
+      select: cols => {
+        if (table === 'analytics_reports') return chain({ data: { ...report } });
+        if (table === 'email_subscribers') return chain({ data: subs });
+        if (table === 'email_sends') return chain(opt.logUnavailable ? { data: null, error: { message: 'x' } } : { data: log.filter(r => r.status === 'sent') });
+        if (table === 'profiles' && cols === 'telegram_id') return chain({ data: { telegram_id: 777 } });
+        return chain({ data: [] });
+      },
+      insert: async r => { writes.push([table, 'insert']); if (opt.insertFails) return { error: { message: 'insert failed' } }; log.push(r); return {}; },
+      update: patch => {
+        writes.push([table, 'update', patch]);
+        let claim = false;
+        const o = { eq: () => o, or: () => { claim = true; return o; }, select: () => o, maybeSingle: () => o,
+          then: (f, r) => {
+            const busy = claim && report.email_dispatch_claimed_at && Date.now() - Date.parse(report.email_dispatch_claimed_at) < 15 * 60000;
+            if (!busy) Object.assign(report, patch);
+            return Promise.resolve({ data: busy ? null : { id: report.id } }).then(f, r);
+          } };
+        return o;
+      },
     }) };
     const send = load('analytics-email-send', {
       createClient: () => db,
       fetch: async (url, init) => {
         if (String(url).includes('/functions/v1/analytics-email-render')) { renderCalls++; return renderCtx.handler(new Request(url, init)); }
-        if (String(url).includes('api.brevo.com')) { brevo.push(JSON.parse(init.body)); return new Response(JSON.stringify({ messageId: 'msg-' + brevo.length }), { status: 201 }); }
+        if (String(url).includes('api.telegram.org')) { notices.push(JSON.parse(init.body)); return new Response(JSON.stringify({ ok: true }), { status: 200 }); }
+        if (String(url).includes('api.brevo.com')) {
+          const mail = JSON.parse(init.body);
+          if ((opt.brevoFailsFor || []).includes(mail.to[0].email)) return new Response('bad key for ' + mail.to[0].email, { status: 401 });
+          brevo.push(mail); return new Response(JSON.stringify({ messageId: 'msg-' + brevo.length }), { status: 201 });
+        }
         throw new Error('Unexpected external request: ' + url);
       },
     });
     const res = await send.handler(new Request('https://t/', { method: 'POST', headers: { authorization: 'Bearer test', 'content-type': 'application/json' }, body: JSON.stringify({ report_id: 'fixture-report', ...body }) }));
-    return { status: res.status, json: await res.json(), brevo, writes, renderCalls };
+    return { status: res.status, json: await res.json(), brevo, writes, renderCalls, notices, report, log };
   }
 
   // Live send, data with defects: 422, nothing sent, nothing written
@@ -316,7 +339,10 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
   assert.ok(blocked.json.warnings.some(w => w.level === 'error' && w.code === 'caption_too_long' && w.language === 'ru'));
   assert.ok(blocked.json.warnings.some(w => w.code === 'caption_wrong_lang' && w.language === 'en'));
   assert.equal(blocked.brevo.length, 0, 'no Brevo request when lint fails');
-  assert.deepEqual(blocked.writes, [], 'no database writes when lint fails');
+  assert.ok(blocked.writes.every(w => w[0] === 'analytics_reports'), 'nothing is logged as sent when lint fails');
+  assert.equal(blocked.report.email_sent_at, null, 'a blocked report is not marked as sent');
+  assert.equal(blocked.report.email_dispatch_claimed_at, null, 'manual claim is released');
+  assert.equal(blocked.notices.length, 0, 'the editor shows the error, no Telegram for a manual send');
   assert.equal(blocked.renderCalls, 2, 'both languages are rendered for the check');
   // ignore_lint:true lets it through, with text and personalised token
   const forced = await sendScenario({}, { ignore_lint: true });
@@ -352,6 +378,40 @@ const MARKERS = ['Show me', 'Give me the summary', 'Translate the chart', 'Headl
   assert.deepEqual(test.writes, []);
   const testEn = await sendScenario({}, { test_email: 'preview@mail.invalid', language: 'en' });
   assert.equal(testEn.status, 200); assert.equal(testEn.brevo.length, 1);
+  // ── Automatic dispatch (v15) ──
+  const claimed = (attempt) => ({ id: 'fixture-report', slug: 's', title_ru: 'Отчёт <A&B>', status: 'published', email_send_to_premium: false, email_send_to_leads: true, email_sent_at: null, email_dispatch_claimed_at: new Date().toISOString(), email_dispatch_attempts: attempt, email_dispatch_error: null });
+  { // Success: sends, then marks
+    const r = await sendScenario({ clean: true }, { source: 'cron', attempt: 1 }, { report: claimed(1) });
+    assert.equal(r.json.sent, 2); assert.equal(r.brevo.length, 2);
+    assert.ok(r.report.email_sent_at); assert.equal(r.report.email_dispatch_error, null); assert.equal(r.notices.length, 0);
+    const again = await sendScenario({ clean: true }, { source: 'cron', attempt: 1 }, { report: r.report, log: r.log });
+    assert.equal(again.brevo.length, 0, 'no duplicates after a complete send'); }
+  { // Lint block: not marked, attempts stopped, owner told what to fix
+    const r = await sendScenario({}, { source: 'cron', attempt: 1 }, { report: claimed(1) });
+    assert.equal(r.status, 422); assert.equal(r.brevo.length, 0); assert.equal(r.report.email_sent_at, null);
+    assert.equal(r.report.email_dispatch_attempts, 4); assert.equal(r.report.email_dispatch_claimed_at, null);
+    assert.match(r.report.email_dispatch_error, /^content_lint: /);
+    assert.equal(r.notices.length, 1); assert.equal(r.notices[0].chat_id, 777);
+    assert.ok(r.notices[0].text.includes('Отчёт &lt;A&amp;B&gt;')); }
+  { // Partial failure: not marked; the retry reaches only the missing reader
+    const r = await sendScenario({ clean: true }, { source: 'cron', attempt: 1 }, { report: claimed(1), brevoFailsFor: ['reader-en@mail.invalid'] });
+    assert.equal(r.json.sent, 1); assert.equal(r.json.failed, 1); assert.equal(r.report.email_sent_at, null);
+    assert.equal(r.report.email_dispatch_error, 'brevo 401: 1 failed, 1 sent', 'no address in the stored error');
+    const retry = await sendScenario({ clean: true }, { source: 'cron', attempt: 2 }, { report: r.report, log: r.log });
+    assert.deepEqual(retry.brevo.map(m => m.to[0].email), ['reader-en@mail.invalid']); assert.ok(retry.report.email_sent_at); }
+  { // Attempt 4: only a notice
+    const r = await sendScenario({ clean: true }, { source: 'cron', attempt: 4 }, { report: { ...claimed(4), email_dispatch_error: 'brevo 401: 2 failed, 0 sent' } });
+    assert.equal(r.brevo.length, 0); assert.equal(r.json.error, 'attempts_exhausted'); assert.equal(r.notices.length, 1);
+    assert.ok(r.notices[0].text.includes('brevo 401')); assert.equal(r.report.email_sent_at, null); assert.equal(r.report.email_dispatch_claimed_at, null); }
+  { // A manual send during a running one is refused
+    const r = await sendScenario({ clean: true }, {}, { report: claimed(1) });
+    assert.equal(r.status, 409); assert.equal(r.json.error, 'send_in_progress'); assert.equal(r.brevo.length, 0); }
+  { // Sent log unavailable: nothing goes out blindly
+    const r = await sendScenario({ clean: true }, { source: 'cron', attempt: 1 }, { report: claimed(1), logUnavailable: true });
+    assert.equal(r.status, 500); assert.equal(r.brevo.length, 0); assert.equal(r.report.email_sent_at, null); assert.equal(r.report.email_dispatch_error, 'sent log unavailable'); }
+  { // Accepted by Brevo but not logged, plus one failure: closed, no blind retry
+    const r = await sendScenario({ clean: true }, { source: 'cron', attempt: 1 }, { report: claimed(1), insertFails: true, brevoFailsFor: ['reader-en@mail.invalid'] });
+    assert.ok(r.report.email_sent_at); assert.equal(r.notices.length, 1); }
   // Unauthorized call is still refused
   { const send = load('analytics-email-send', { createClient: () => ({}) });
     const r = await send.handler(new Request('https://t/', { method: 'POST', body: JSON.stringify({ report_id: 'x' }) }));
