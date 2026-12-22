@@ -361,7 +361,7 @@ tbody td{padding:14px 14px;font-size:13px;vertical-align:middle}
             var dirClass=dir.toLowerCase()==='long'?'badge-long':'badge-short';
             var rClass=makeRClass(result);
             var rDisplay=formatR(result);
-            var analysisCell=tvLink&&tvLink.startsWith('http')?'<a class="tv-link" href="'+tvLink+'" target="_blank">TV <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 9L9 1M9 1H3M9 1V7"/></svg></a>':'<span class="no-link">\u2014</span>';
+            var analysisCell=tvLink&&tvLink.startsWith('http')?'<a class="tv-link" href="'+tvLink+'" target="_blank" rel="noopener">'+(/^https?:\/\/(www\.)?(x|twitter)\.com\//.test(tvLink)?'Пост':'TV')+' <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 9L9 1M9 1H3M9 1V7"/></svg></a>':'<span class="no-link">\u2014</span>';
             var tr=document.createElement('tr');
             tr.innerHTML='<td class="num">'+(idx+1).toString().padStart(2,'0')+'</td><td><span class="ticker">'+ticker+'</span></td><td><span class="badge '+dirClass+'">'+dirLabel+'</span></td><td>'+entryDate+'</td><td>'+(exitDate||'\u2014')+'</td><td>'+entryP+'</td><td>'+(exitP||'\u2014')+'</td><td class="'+rClass+'">'+rDisplay+'</td><td>'+analysisCell+'</td>';
             tbody.appendChild(tr);

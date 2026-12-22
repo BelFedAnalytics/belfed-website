@@ -42,6 +42,7 @@
       reviewAria: "Open analysis for",
       close: "Close",
       origLink: "Original Analysis",
+      postLink: "Post",
       note: "Follow-up comments",
       f: { dir: "Direction", result: "Result", opened: "Entry Date",
            closed: "Exit Date", entry: "Entry $", exit: "Exit $" },
@@ -62,6 +63,7 @@
       reviewAria: "Открыть анализ для",
       close: "Закрыть",
       origLink: "Исходный анализ",
+      postLink: "Пост",
       note: "Дополнительные комментарии",
       f: { dir: "Направление", result: "Результат", opened: "Открыта",
            closed: "Закрыта", entry: "Вход", exit: "Выход" },
@@ -278,8 +280,10 @@
     var link = "";
     var hasChart = !!chartHTML(data);
     if (data.tvLink && /^https?:\/\//.test(data.tvLink) && !hasChart) {
+      // Links to posts on X are labelled as posts, the rest lead to TradingView.
+      var isPost = /^https?:\/\/(www\.)?(x|twitter)\.com\//.test(data.tvLink);
       link = '<a class="orig-cta" href="' + esc(data.tvLink) + '" target="_blank" ' +
-             'rel="noopener">' + esc(T.origLink) + " " + ARROW + "</a>";
+             'rel="noopener">' + esc(isPost ? T.postLink : T.origLink) + " " + ARROW + "</a>";
     }
     var bullets = T.methodBullets.map(function (b) { return "<li>" + esc(b) + "</li>"; }).join("");
     var method = '<div class="rc-method"><span class="rc-method-h">' + esc(T.methodHeading) +
