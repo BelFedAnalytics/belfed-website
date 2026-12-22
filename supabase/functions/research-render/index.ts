@@ -429,7 +429,7 @@ function orgNode(lang: Lang) {
       "https://belfed.ru/",
       "https://t.me/BelFedFreeEN",
       "https://t.me/BelFedFreeRU",
-      "https://x.com/art_the_trader",
+      ...(lang === "en" ? ["https://x.com/art_the_trader"] : []),
       "https://www.tradingview.com/u/BelFed_Analytics/",
     ],
   };
@@ -530,7 +530,8 @@ function socialLinks(lang: Lang, t: Dict): string {
   const items = [
     { k: "tradingview", name: "TradingView", handle: "BelFed_Analytics", href: "https://www.tradingview.com/u/BelFed_Analytics/" },
     { k: "telegram", name: "Telegram", handle: lang === "ru" ? "@BelFedFreeRU" : "@BelFedFreeEN", href: TG_FREE[lang] },
-    { k: "x", name: "X", handle: "@art_the_trader", href: "https://x.com/art_the_trader" },
+    // X stays on the English site only.
+    ...(lang === "en" ? [{ k: "x", name: "X", handle: "@art_the_trader", href: "https://x.com/art_the_trader" } as const] : []),
   ] as const;
   return `<div class="soc"><div class="kicker">${esc(t.soc_kicker)}</div><ul aria-label="${attr(t.soc_label)}">${items.map(i =>
     `<li><a class="soc-a soc-${i.k}" href="${i.href}" target="_blank" rel="noopener" title="${attr(i.name + " · " + i.handle)}"><span class="ic">${SOCIAL_SVG[i.k]}</span><span class="nm">${esc(i.name)}</span><span class="rs-sr"> ${esc(i.handle)}, ${esc(t.new_tab)}</span></a></li>`).join("")}</ul></div>`;
@@ -1110,8 +1111,8 @@ function renderReport(lang: Lang, r: ReportRow, sections: SectionRow[], others: 
         <div class="actions" role="group" aria-label="${attr(t.share)}">
           <button type="button" class="btn sm" data-copy>${ICON.link} <span>${esc(t.copy)}</span></button>
           <a class="btn sm ghost" href="https://t.me/share/url?url=${shareUrl}&amp;text=${shareText}" target="_blank" rel="noopener">${esc(t.share_tg)}</a>
-          <a class="btn sm ghost" href="https://x.com/intent/post?url=${shareUrl}&amp;text=${shareText}" target="_blank" rel="noopener">${esc(t.share_x)}</a>
-          ${pdfHref ? `<a class="btn sm ghost" href="${attr(pdfHref)}" target="_blank" rel="noopener" aria-label="${esc(t.pdf)}">${ICON.doc} <span>PDF</span></a>` : ""}
+          ${lang === "en" ? `<a class="btn sm ghost" href="https://x.com/intent/post?url=${shareUrl}&amp;text=${shareText}" target="_blank" rel="noopener">${esc(t.share_x)}</a>
+          ` : ""}${pdfHref ? `<a class="btn sm ghost" href="${attr(pdfHref)}" target="_blank" rel="noopener" aria-label="${esc(t.pdf)}">${ICON.doc} <span>PDF</span></a>` : ""}
         </div>
         <p class="disc-line"><span>${esc(t.disc_short)} <a href="/disclaimer.html">${esc(t.disc_link)} →</a></span></p>
       </div>
