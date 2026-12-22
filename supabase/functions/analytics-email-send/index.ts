@@ -1,4 +1,7 @@
-// analytics-email-send v14
+// analytics-email-send v15
+// v15: email_sent_at is written only after a complete send. The cron dispatcher claims the report
+//      (email_dispatch_claimed_at) and calls with source:"cron"; attempts 1-3 send, attempt 4 only
+//      reports the failure. A lint block stops the attempts at once. The owner gets a Telegram message.
 // v14: content lint gate. A real send is refused with 422 { ok:false, error:"content_lint", warnings }
 //      when the rendered email (RU or EN) has any lint issue of level "error"; override with
 //      ignore_lint:true. A test send (test_email) always goes out and returns the warnings.
@@ -10,6 +13,10 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const BREVO_API_KEY = Deno.env.get("BREVO_API_KEY") || "";
 const BOT_SHARED_SECRET = Deno.env.get("BOT_SHARED_SECRET") || "";
+const TELEGRAM_BOT_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") || "";
+
+const MAX_CRON_ATTEMPTS = 3;
+const CLAIM_MS = 15 * 60 * 1000;
 
 const FROM_EMAIL = "noreply@belfed.com";
 const FROM_NAME = "BelFed Analytics";
@@ -212,8 +219,36 @@ async function sendViaBrevo(opts: {
   return { ok: true, messageId: j.messageId || j.message_id || "" };
 }
 
+const escHtml = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+// The owner's private chat with the bot. A failed notice never breaks the send itself.
+async function notifyOwner(db: any, title: string, lines: string[]): Promise<boolean> {
+  try {
+    if (!TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is not configured");
+    const { data, error } = await db.from("profiles").select("telegram_id")
+      .eq("subscription_status", "admin").not("telegram_id", "is", null).limit(1).maybeSingle();
+    if (error || !data?.telegram_id) throw new Error("admin chat not found");
+    const text = [`<b>Рассылка отчёта не завершена</b>`, escHtml(title), "", ...lines.map(escHtml)].join("\n").slice(0, 3900);
+    const r = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({ chat_id: Number(data.telegram_id), text, parse_mode: "HTML", disable_web_page_preview: true }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(`telegram ${r.status}`);
+    return true;
+  } catch (e) {
+    console.error("email failure notice not delivered:", String((e as Error)?.message ?? e).replace(TELEGRAM_BOT_TOKEN || "\0", "***"));
+    return false;
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+
+  // Set once this request owns the report; used to record a failure and free the claim.
+  let onFailure: ((code: string) => Promise<void>) | null = null;
 
   try {
     const body = await req.json().catch(() => ({}));
@@ -243,7 +278,7 @@ Deno.serve(async (req: Request) => {
 
     const { data: report, error: reportErr } = await supabase
       .from("analytics_reports")
-      .select("id, slug, status, email_send_to_premium, email_send_to_leads, email_sent_at, created_by")
+      .select("id, slug, title_ru, status, email_send_to_premium, email_send_to_leads, email_sent_at, email_dispatch_error, created_by")
       .eq("id", reportId)
       .single();
     if (reportErr || !report) {
@@ -296,6 +331,54 @@ Deno.serve(async (req: Request) => {
       }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
+    const fromCron = body.source === "cron";
+    const attempt = Number(body.attempt) || 1;
+    const reportName = report.title_ru || report.slug || reportId;
+    const patchReport = async (patch: Record<string, unknown>) => {
+      const { error } = await supabase.from("analytics_reports").update(patch).eq("id", reportId);
+      if (error) console.error("analytics_reports update failed:", error.message);
+      return !error;
+    };
+
+    if (fromCron && attempt > MAX_CRON_ATTEMPTS) {
+      const { data: done, error: doneErr } = await supabase
+        .from("email_sends").select("subscriber_id").eq("report_id", reportId).eq("status", "sent");
+      if (doneErr) throw new Error("sent log unavailable");
+      const delivered = (done || []).length;
+      // email_sent_at stays empty: the dispatcher is done with this report, and a manual send
+      // reaches only those who are not in the sent log yet.
+      await patchReport({ email_dispatch_claimed_at: null });
+      const notified = await notifyOwner(supabase, reportName, [
+        `После ${MAX_CRON_ATTEMPTS} попыток рассылка не завершена. Писем отправлено: ${delivered}.`,
+        `Последняя ошибка: ${report.email_dispatch_error || "функция не ответила"}.`,
+        "Автоматических попыток больше не будет. Отправить вручную: редактор отчёта, «Отправить письма сейчас».",
+      ]);
+      return new Response(JSON.stringify({ ok: false, error: "attempts_exhausted", sent: delivered, notified }), {
+        status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    if (!fromCron) {
+      // Manual send: take the same claim so that it cannot overlap with the dispatcher or a double click.
+      const cutoff = new Date(Date.now() - CLAIM_MS).toISOString();
+      const { data: claimed, error: claimErr } = await supabase
+        .from("analytics_reports")
+        .update({ email_dispatch_claimed_at: new Date().toISOString() })
+        .eq("id", reportId)
+        .or(`email_dispatch_claimed_at.is.null,email_dispatch_claimed_at.lt.${cutoff}`)
+        .select("id").maybeSingle();
+      if (claimErr) throw new Error("claim failed");
+      if (!claimed) {
+        return new Response(JSON.stringify({ ok: false, error: "send_in_progress" }), {
+          status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+    }
+    // Cron keeps its claim until it expires, which spaces the retries by 15 minutes.
+    onFailure = async (code: string) => {
+      await patchReport({ email_dispatch_error: code.slice(0, 300), ...(fromCron ? {} : { email_dispatch_claimed_at: null }) });
+    };
+
     // Content lint gate: render both languages before touching subscribers or Brevo.
     // Any "error" blocks the whole send unless ignore_lint:true is passed explicitly.
     const ignoreLint: boolean = body.ignore_lint === true;
@@ -314,6 +397,18 @@ Deno.serve(async (req: Request) => {
     }
     const lintHasErrors = lintWarnings.some((w) => w.level === "error");
     if (lintHasErrors && !ignoreLint) {
+      const errors = lintWarnings.filter((w) => w.level === "error");
+      await onFailure(`content_lint: ${[...new Set(errors.map((w) => w.code))].join(", ")}`);
+      if (fromCron) {
+        // The text will not fix itself: stop retrying and tell the owner what to correct.
+        await patchReport({ email_dispatch_attempts: MAX_CRON_ATTEMPTS + 1, email_dispatch_claimed_at: null });
+        await notifyOwner(supabase, reportName, [
+          "Письма не отправлены: проверка содержания нашла ошибки.",
+          ...errors.slice(0, 8).map((w) => `• ${String(w.language || "").toUpperCase()}${w.section ? `, секция ${w.section}` : ""}: ${w.message}`),
+          "",
+          "Исправьте отчёт и нажмите «Отправить письма сейчас» в редакторе.",
+        ]);
+      }
       return new Response(JSON.stringify({ ok: false, error: "content_lint", warnings: lintWarnings }), {
         status: 422, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -325,16 +420,19 @@ Deno.serve(async (req: Request) => {
       .in("segment", Array.from(audiences))
       .is("unsubscribed_at", null);
     if (subErr) {
+      await onFailure("subscribers_unavailable");
       return new Response(JSON.stringify({ ok: false, error: subErr.message }), {
         status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    const { data: already } = await supabase
+    const { data: already, error: alreadyErr } = await supabase
       .from("email_sends")
       .select("subscriber_id")
       .eq("report_id", reportId)
       .eq("status", "sent");
+    // Without this log a retry would send duplicates.
+    if (alreadyErr) throw new Error("sent log unavailable");
     const alreadySet = new Set((already || []).map((r: any) => r.subscriber_id));
 
     // Профили с email_opt_out исключаются, даже если строка подписчика активна.
@@ -343,11 +441,12 @@ Deno.serve(async (req: Request) => {
       const emails = (subscribers || []).map((s: any) => s.email).filter(Boolean);
       for (let i = 0; i < emails.length; i += 200) {
         const chunk = emails.slice(i, i + 200);
-        const { data: optedOut } = await supabase
+        const { data: optedOut, error: optErr } = await supabase
           .from("profiles")
           .select("email")
           .in("email", chunk)
           .eq("email_opt_out", true);
+        if (optErr) throw new Error("opt-out list unavailable");
         for (const row of optedOut || []) optedOutEmails.add(String((row as any).email));
       }
     }
@@ -357,7 +456,7 @@ Deno.serve(async (req: Request) => {
       isSendableEmail(s.email)
     );
 
-    let sent = 0, failed = 0, skipped = 0;
+    let sent = 0, failed = 0, skipped = 0, unlogged = 0;
     const results: any[] = [];
 
     const POOL = 5;
@@ -384,7 +483,7 @@ Deno.serve(async (req: Request) => {
 
           if (res.ok) {
             sent++;
-            await supabase.from("email_sends").insert({
+            const { error: logErr } = await supabase.from("email_sends").insert({
               report_id: reportId,
               subscriber_id: sub.id,
               email: sub.email,
@@ -394,6 +493,7 @@ Deno.serve(async (req: Request) => {
               brevo_message_id: res.messageId || null,
               sent_at: new Date().toISOString(),
             });
+            if (logErr) { unlogged++; console.error("email_sends insert failed:", logErr.message); }
           } else {
             failed++;
             await supabase.from("email_sends").insert({
@@ -418,10 +518,20 @@ Deno.serve(async (req: Request) => {
 
     skipped = (subscribers?.length || 0) - targets.length;
 
-    await supabase
-      .from("analytics_reports")
-      .update({ email_sent_at: new Date().toISOString() })
-      .eq("id", reportId);
+    // Unlogged emails cannot be told apart on a retry, so such a report is closed to avoid duplicates.
+    if (failed === 0 || unlogged > 0) {
+      await patchReport({
+        email_sent_at: new Date().toISOString(),
+        email_dispatch_claimed_at: null,
+        email_dispatch_error: failed > 0 ? `partial: ${failed} failed` : null,
+      });
+      if (failed > 0 && fromCron) {
+        await notifyOwner(supabase, reportName, [`Отправлено: ${sent}, ошибок: ${failed}. Журнал отправок записан не полностью, повтор отключён, чтобы не было дублей.`]);
+      }
+    } else {
+      const reason = String(results[0]?.error || "").match(/^brevo \d+/)?.[0] || "send error";
+      await onFailure(`${reason}: ${failed} failed, ${sent} sent`);
+    }
 
     return new Response(JSON.stringify({
       ok: true,
@@ -435,6 +545,7 @@ Deno.serve(async (req: Request) => {
     }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
 
   } catch (err) {
+    if (onFailure) await onFailure(String((err as Error)?.message ?? err).replace(/[^\s@]+@[^\s@]+/g, "<email>")).catch(() => {});
     return new Response(JSON.stringify({ ok: false, error: String(err) }), {
       status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
