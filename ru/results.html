@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ru" data-theme="light">
 <head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://script.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://script.google.com https://docs.google.com; img-src 'self'; frame-src 'none';">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://script.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://script.google.com https://obujqvqqmyfcfflhqvud.supabase.co; img-src 'self'; frame-src 'none';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Результаты | Belfed Analytics</title>
 <link rel="canonical" href="https://belfed.ru/ru/equities.html">
@@ -309,9 +309,8 @@ tbody td{padding:14px 14px;font-size:13px;vertical-align:middle}
 
 <script>
 (function(){
-    var SHEET_ID='1bBpKZP74HEVrLZJlazz7gY7jbuBj9R5rPBcV2KklwDo';
     var GID='0';
-    var csvUrl='https://docs.google.com/spreadsheets/d/'+SHEET_ID+'/gviz/tq?tqx=out:csv&gid='+GID+'&single=true';
+    var csvUrl='https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/trades-feed?gid='+GID;
     function parseCSV(text){
         var results=[];var cols=[];var cur='';var inQ=false;
         for(var i=0;i<text.length;i++){
@@ -330,7 +329,7 @@ tbody td{padding:14px 14px;font-size:13px;vertical-align:middle}
     }
     function makeRClass(val){var n=parseFloat(String(val).replace(',','.'));if(isNaN(n))return'';return n>0?'win':'loss';}
     function formatR(val){var n=parseFloat(String(val).replace(',','.'));if(isNaN(n)||val===''||val===null)return'\u2014';return(n>0?'+':'')+n.toFixed(2)+'R';}
-    fetch(csvUrl).then(function(r){return r.text();}).then(function(text){
+    fetch(csvUrl).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.text();}).then(function(text){
         var rows=parseCSV(text);
         var dataRows=[];
         for(var i=0;i<rows.length;i++){

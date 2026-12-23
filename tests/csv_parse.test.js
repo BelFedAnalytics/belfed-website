@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * Regression: the RU results pages must parse the gviz CSV per RFC 4180 so that
+ * Regression: the RU results pages must parse the trades-feed CSV per RFC 4180 so that
  * a quoted note cell (col N / idx 13) containing an embedded newline does NOT
  * shift later columns. The old parser split the whole export on \n first, which
  * tore such a record in two; the head fragment kept only cols 0-13 (14 fields),
@@ -72,7 +72,7 @@ for (const [file, memberIdx, label] of [
 }
 
 // results.html has no Members-Signal column (it renders no member dot), but it
-// shares the same gviz export whose quoted Note (col idx 13) carries embedded
+// shares the same CSV feed whose quoted Note (col idx 13) carries embedded
 // newlines/commas/escaped quotes. The newline-first parser tore such a record in
 // two, corrupting the row count and every column past the note. Assert the real
 // extracted parser keeps the record whole with CRLF, embedded commas + newlines,

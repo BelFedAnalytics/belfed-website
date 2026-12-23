@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="ru" data-theme="light"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://script.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://script.google.com https://docs.google.com; img-src 'self' https://s3.tradingview.com https://obujqvqqmyfcfflhqvud.supabase.co data:; frame-src 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://script.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https://script.google.com https://obujqvqqmyfcfflhqvud.supabase.co; img-src 'self' https://s3.tradingview.com https://obujqvqqmyfcfflhqvud.supabase.co data:; frame-src 'none';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Результаты: Акции | Belfed Analytics</title>
 <meta name="description" content="Публичный трек-рекорд сделок Belfed по акциям: каждая позиция с датами входа и выхода, риском и результатом в R. Прозрачная методология, регулярные обновления.">
@@ -453,9 +453,8 @@ go(e.target.getAttribute('data-y'));
 </script>
   <script>
     (function(){
-var SHEET_ID='1bBpKZP74HEVrLZJlazz7gY7jbuBj9R5rPBcV2KklwDo';
 var GID='0';
-var csvUrl='https://docs.google.com/spreadsheets/d/'+SHEET_ID+'/gviz/tq?tqx=out:csv&gid='+GID+'&single=true';
+var csvUrl='https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/trades-feed?gid='+GID;
 // RFC 4180 stream scanner: commas, newlines and CRLF delimit only OUTSIDE
 // quotes, so a quoted note cell containing an embedded newline (col N) stays a
 // single field and does not shift later columns (Members-Signal at idx 19).
@@ -474,7 +473,7 @@ if(cur!==''||cols.length){cols.push(cur.trim());results.push(cols);}
 return results;}
 function makeRClass(val){var n=parseFloat(String(val).replace(',','.'));if(isNaN(n))return'';return n>0?'win':'loss';}
 function formatR(val){var n=parseFloat(String(val).replace(',','.'));if(isNaN(n)||val===''||val===null)return'\u2014';return(n>0?'+':'')+n.toFixed(2)+'R';}
-      fetch(csvUrl).then(function(r){return r.text();}).then(function(text){
+      fetch(csvUrl).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.text();}).then(function(text){
 var rows=parseCSV(text);
 var dataRows=[];
 for(var i=0;i<rows.length;i++){
