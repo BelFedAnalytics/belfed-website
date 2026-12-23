@@ -2,7 +2,7 @@
 // Split by direction (equities / crypto and commodities), mirroring the two
 // public results pages. 7-day activity comes from get_onboarding_weekly_content
 // (same source as the weekly digest); the long-run track record comes from the
-// public results spreadsheet with the same counting rule as
+// trades-feed function (public mode) with the same counting rule as
 // belfed.ru/ru/equities.html and belfed.ru/ru/trades.html.
 
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
@@ -15,7 +15,9 @@ const TG_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN")!;
 const DASHBOARD_URL = "https://belfed.com/auth";
 const GROUP_INVITE_URL = "https://t.me/belfedbot?start=invite";
 
-const SHEET_ID = "1bBpKZP74HEVrLZJlazz7gY7jbuBj9R5rPBcV2KklwDo";
+// Ledger is read through trades-feed in its public mode (closed trades only):
+// no Authorization header is sent, so non-closed rows never reach this function.
+const TRADES_FEED_URL = `${SUPABASE_URL}/functions/v1/trades-feed`;
 const SHEET_TABS: Array<{ key: Dir; gid: string }> = [
   { key: "eq", gid: "0" },
   { key: "cc", gid: "1219794768" },
@@ -80,7 +82,7 @@ async function fetchTrackRecord(): Promise<Track> {
   const now = Date.now();
   const legs: Record<Dir, Leg> = { eq: emptyLeg(), cc: emptyLeg() };
   for (const tab of SHEET_TABS) {
-    const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&gid=${tab.gid}&single=true`;
+    const url = `${TRADES_FEED_URL}?gid=${tab.gid}`;
     const r = await fetch(url, { cache: "no-store" });
     if (!r.ok) throw new Error(`sheet ${tab.key} http ${r.status}`);
     const rows = parseCSV(await r.text());

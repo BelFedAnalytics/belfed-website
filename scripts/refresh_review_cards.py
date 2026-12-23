@@ -8,7 +8,8 @@ unattended so the gap closes on its own.
 
 Two inputs, neither of which is ever written to the repo:
 
-  * the same public Google Sheet CSV the pages already fetch (no credentials);
+  * the same trades-feed CSV the pages already fetch (public mode: header and
+    closed trades only, no credentials);
   * the token-gated `export_review_card_data` RPC, which returns only closed,
     archived positions and is already field-whitelisted server side.
 
@@ -21,8 +22,9 @@ message ids and every field not consumed by the card builder are dropped at the
 boundary, so a raw production dump can never reach the manifest or the runner
 log even if the server-side projection widens.
 
-Row identity does NOT rely on CSV row alignment. The gviz export drops leading
-header rows, so absolute spreadsheet row numbers are not recoverable from it.
+Row identity does NOT rely on CSV row alignment. The public feed omits every
+row that is not a closed trade, so absolute spreadsheet row numbers are not
+recoverable from it.
 Instead each Supabase position is matched to its sheet row by ticker + entry
 date, and the matched row is placed at the index its own `sheet_row_id` names.
 The builder's closed-only gate then runs against genuine sheet data. A position
@@ -51,7 +53,7 @@ import ru_card_build  # noqa: E402
 
 MANIFEST = os.path.join(REPO, "ru", "trade_review_cards.json")
 
-SHEET_ID = "1bBpKZP74HEVrLZJlazz7gY7jbuBj9R5rPBcV2KklwDo"
+FEED_URL = "https://obujqvqqmyfcfflhqvud.supabase.co/functions/v1/trades-feed"
 GIDS = {"crypto": "1219794768", "equities": "0"}
 # Sheet tab name embedded in Supabase's sheet_row_id (the equities typo is the
 # production spelling and must be matched exactly).
@@ -80,8 +82,7 @@ def log(msg):
 
 # ------------------------------------------------------------------ sheet ---
 def fetch_csv(gid, opener=None):
-    url = ("https://docs.google.com/spreadsheets/d/%s/gviz/tq"
-           "?tqx=out:csv&gid=%s&single=true" % (SHEET_ID, urllib.parse.quote(gid)))
+    url = "%s?gid=%s" % (FEED_URL, urllib.parse.quote(gid))
     get = opener or _http_get
     return get(url, headers={})
 
