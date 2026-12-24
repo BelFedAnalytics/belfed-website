@@ -23,6 +23,10 @@ const FM_LINK_EN = Deno.env.get("TRIBUTE_FM_LINK_EN") || "https://web.tribute.tg
 // carries a short reminder to pick the period first.
 const PERIOD_NOTE_RU = "Обратите внимание: период подписки (1, 3, 6 или 12 месяцев) выбирается на странице оплаты Tribute. По умолчанию там отмечен вариант на 12 месяцев, поэтому перед оплатой выберите нужный вам срок.";
 const PERIOD_NOTE_EN = "Please note: you choose the subscription period (1, 3, 6 or 12 months) on the Tribute checkout page. The 12-month option is preselected there, so pick the period you want before paying.";
+// Ending / about-to-end notices mention the longer-period discount ladder
+// configured in Tribute (3 mo -10%, 6 mo -15%, 12 mo -25%).
+const DISCOUNT_NOTE_RU = "Действуют скидки при оплате за несколько месяцев: за 3 месяца 10%, за 6 месяцев 15%, за 12 месяцев 25%.";
+const DISCOUNT_NOTE_EN = "Discounts apply when you pay for several months: 10% off for 3 months, 15% off for 6 months, 25% off for 12 months.";
 
 const FROM_EMAIL = "artem@belfed.com";
 const FROM_NAME  = "Artem Fedorov | BelFed";
@@ -104,7 +108,7 @@ function buildEmailEN(name: string, fmLink: string, unsubToken: string | null): 
           </table>
         </td></tr>
         <tr><td style="padding:0 36px 24px 36px;">
-          <p style="margin:0;font-family:'Courier New',Courier,monospace;font-size:12px;color:#555;line-height:1.6;">${PERIOD_NOTE_EN}</p>
+          <p style="margin:0;font-family:'Courier New',Courier,monospace;font-size:12px;color:#555;line-height:1.6;">${DISCOUNT_NOTE_EN}<br>${PERIOD_NOTE_EN}</p>
         </td></tr>
         <tr><td style="padding:0 36px 28px 36px;">
           <p style="margin:0 0 16px 0;font-family:'Courier New',Courier,monospace;font-size:14px;color:#2a2a2a;line-height:1.7;">If the timing isn't right &#8212; no hard feelings. The door stays open whenever it works for you.</p>
@@ -181,7 +185,7 @@ function buildEmailRU(name: string, fmLink: string, unsubToken: string | null): 
           </table>
         </td></tr>
         <tr><td style="padding:0 36px 24px 36px;">
-          <p style="margin:0;font-family:'Courier New',Courier,monospace;font-size:12px;color:#555;line-height:1.6;">${PERIOD_NOTE_RU}</p>
+          <p style="margin:0;font-family:'Courier New',Courier,monospace;font-size:12px;color:#555;line-height:1.6;">${DISCOUNT_NOTE_RU}<br>${PERIOD_NOTE_RU}</p>
         </td></tr>
         <tr><td style="padding:0 36px 28px 36px;">
           <p style="margin:0 0 16px 0;font-family:'Courier New',Courier,monospace;font-size:14px;color:#2a2a2a;line-height:1.7;">\u0415\u0441\u043b\u0438 \u0441\u0435\u0439\u0447\u0430\u0441 \u043d\u0435 \u0441\u0430\u043c\u044b\u0439 \u043f\u043e\u0434\u0445\u043e\u0434\u044f\u0449\u0438\u0439 \u043c\u043e\u043c\u0435\u043d\u0442 &#8212; \u043d\u0438\u0447\u0435\u0433\u043e \u0441\u0442\u0440\u0430\u0448\u043d\u043e\u0433\u043e. \u041d\u0430\u0448\u0438 \u0434\u0432\u0435\u0440\u0438 \u0432\u0441\u0435\u0433\u0434\u0430 \u043e\u0442\u043a\u0440\u044b\u0442\u044b.</p>
@@ -351,8 +355,82 @@ async function sendViaBrevo(toEmail: string, subject: string, html: string, lang
 
 // ─── Main handler ─────────────────────────────────────────────────
 
+// --- Caller check (B-2, 2026-12-23) -----------------------------------------
+// Only a trusted caller may run this function. Anyone else gets 401 before the
+// function reads data or sends anything. A caller is trusted if one of these
+// holds:
+//   1. header x-bot-secret equals BOT_SHARED_SECRET;
+//   2. the bearer token equals this project's secret key from the environment;
+//   3. the bearer token is a service-role JWT that the project itself accepts.
+//      This is what the pg_cron schedules send today. Its signature cannot be
+//      verified inside the function (the environment holds no key for it), so
+//      the function asks the project's Auth admin API, which answers 200 only
+//      to a valid service-role credential.
+const CALLER_PROJECT_URL = (Deno.env.get("SUPABASE_URL") || "").replace(/\/+$/, "");
+const CALLER_SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+const CALLER_BOT_SECRET = Deno.env.get("BOT_SHARED_SECRET") || "";
+function sameSecret(given: string, expected: string): boolean {
+  if (!given || !expected || given.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < given.length; i++) diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
+}
+// Cheap pre-filter so that outside callers never trigger a network request:
+// the token must at least claim the service role and not be expired. The claim
+// is NOT trusted on its own, see projectAcceptsServiceToken below.
+function claimsServiceRole(token: string): boolean {
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const payload = JSON.parse(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)));
+    if (!payload || payload.role !== "service_role") return false;
+    return typeof payload.exp !== "number" || payload.exp * 1000 > Date.now();
+  } catch (_e) {
+    return false;
+  }
+}
+// Answers: "allowed", "denied" (wrong credential) or "unavailable" (the project
+// could not be asked right now; the caller is not let in either way).
+async function projectAcceptsServiceToken(token: string): Promise<"allowed" | "denied" | "unavailable"> {
+  if (!CALLER_PROJECT_URL || !claimsServiceRole(token)) return "denied";
+  try {
+    const res = await fetch(`${CALLER_PROJECT_URL}/auth/v1/admin/users?page=1&per_page=1`, {
+      headers: { apikey: token, Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    await res.body?.cancel();
+    if (res.status === 200) return "allowed";
+    if (res.status === 429 || res.status >= 500) {
+      console.error(`caller check: the project could not validate the service token (${res.status})`);
+      return "unavailable";
+    }
+    console.warn(`caller check: service token rejected by the project (${res.status})`);
+    return "denied";
+  } catch (e) {
+    console.error("caller check: could not validate the service token:", String(e));
+    return "unavailable";
+  }
+}
+// Returns null for a trusted caller, otherwise the response to send back.
+async function rejectUntrustedCaller(req: Request): Promise<Response | null> {
+  if (sameSecret(req.headers.get("x-bot-secret") || "", CALLER_BOT_SECRET)) return null;
+  const bearer = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (sameSecret(bearer, CALLER_SERVICE_KEY)) return null;
+  const verdict = await projectAcceptsServiceToken(bearer);
+  if (verdict === "allowed") return null;
+  const unavailable = verdict === "unavailable";
+  return new Response(
+    JSON.stringify({ ok: false, error: unavailable ? "caller_check_unavailable" : "unauthorized" }),
+    { status: unavailable ? 503 : 401, headers: { "Content-Type": "application/json" } },
+  );
+}
+// -----------------------------------------------------------------------------
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  const callerRejection = await rejectUntrustedCaller(req);
+  if (callerRejection) return callerRejection;
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
   const body = await req.json().catch(() => ({})) as Record<string, unknown>;

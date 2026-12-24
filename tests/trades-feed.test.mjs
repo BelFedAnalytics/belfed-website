@@ -285,8 +285,11 @@ test('dashboard: session goes to the feed, visitors get the sign-in hint instead
   assert.ok(!/сигнал|[!\u2014]/i.test(hint), 'hint wording: no "сигналы", no exclamation mark, no long dash');
 });
 
-test('the spreadsheet id lives in one place only: supabase/functions/trades-feed/index.ts', () => {
+// Two server functions work with the sheet: trades-feed reads it for the sites,
+// positions-sync-to-sheet writes the ledger into it. Nothing else may hold the id.
+test('the spreadsheet id lives only in the feed and in the ledger sync function', () => {
   const HOME = path.join('supabase', 'functions', 'trades-feed', 'index.ts');
+  const SYNC = path.join('supabase', 'functions', 'positions-sync-to-sheet', 'index.ts');
   const src = fs.readFileSync(path.join(ROOT, HOME), 'utf8');
   const m = src.match(/const DEFAULT_SHEET_ID = "([A-Za-z0-9_-]{30,})";/);
   assert.ok(m, 'index.ts declares the default id as one constant');
@@ -308,5 +311,7 @@ test('the spreadsheet id lives in one place only: supabase/functions/trades-feed
       if (fs.readFileSync(p).includes(id)) hits.push(path.relative(ROOT, p));
     }
   })(ROOT);
-  assert.deepEqual(hits, [HOME]);
+  assert.deepEqual(hits.sort(), [SYNC, HOME].sort());
+  const sync = fs.readFileSync(path.join(ROOT, SYNC), 'utf8');
+  assert.equal(sync.split(id).length - 1, 1, 'the id is written once in the sync function');
 });
