@@ -1,0 +1,22 @@
+name: Research signup tests
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check client syntax
+        run: node --check research-signup.js && node --check research-signup-return.js
+      - name: Run signup page tests
+        run: node --test tests/research-signup.test.cjs
+      - name: Run funnel function tests
+        run: node --test tests/research-funnel.test.mjs

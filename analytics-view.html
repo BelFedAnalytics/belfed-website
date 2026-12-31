@@ -66,6 +66,12 @@ header.topbar h1{font-size:18px;letter-spacing:3px;font-weight:bold}
 .tg-cta{margin:36px 0;text-align:center;border:1px dashed #000;padding:22px;background:#fff}
 .tg-cta a{display:inline-block;margin-top:10px;padding:10px 22px;background:#000;color:#f5f2eb;text-decoration:none;font-size:12px;letter-spacing:2px}
 .tg-cta a:hover{background:#222}
+.access-offer{margin:0 0 36px;border:2px solid #000;background:#fff;padding:24px 20px;text-align:center}
+.access-offer h3{font-size:15px;letter-spacing:1px;margin-bottom:8px;text-transform:uppercase}
+.access-offer p{font-size:13px;line-height:1.7;margin-bottom:16px}
+.access-offer a{display:block;max-width:320px;margin:0 auto;padding:14px 18px;background:#14542d;color:#fff;text-decoration:none;font-size:13px;font-weight:bold;letter-spacing:1px;text-transform:uppercase}
+.welcome-note{margin-bottom:18px;padding:12px 14px;border:1px dashed #000;background:#fff;font-size:12px;line-height:1.6}
+.welcome-note a{color:#000}
 .draft-banner{margin-bottom:18px;padding:10px 14px;border:1px dashed #c00;background:#fff5f5;color:#900;font-size:11px;letter-spacing:2px;text-transform:uppercase;text-align:center}
 
 @media (max-width:600px){
@@ -127,6 +133,14 @@ const I18N = {
     tgTitle: 'ПОДПИСАТЬСЯ В TELEGRAM',
     tgBody: 'Получайте отчёты сериями постов в день публикации',
     tgBtn: 'ОТКРЫТЬ В TELEGRAM',
+    expiredTitle: 'Доступ закончился',
+    expiredText: 'Полный отчёт доступен подписчикам. Оформите подписку, чтобы дочитать его.',
+    expiredBtn: 'Оформить подписку',
+    guestTitle: 'Отчёт открыт участникам',
+    guestText: 'Войдите по своей почте, чтобы прочитать его целиком.',
+    guestBtn: 'Войти',
+    welcome: 'Вы вошли, отчёт открыт. Если хотите узнавать о новых отчётах в Telegram,',
+    welcomeLink: 'подпишитесь на бесплатный канал',
     disclaimerTitle: '// DISCLAIMER',
     disclaimerText: 'Материалы носят информационно-аналитический характер и не являются индивидуальной инвестиционной рекомендацией. BelFed не несёт ответственности за решения, принятые на основании этих данных. Прошлые результаты не гарантируют будущих.',
   },
@@ -140,12 +154,20 @@ const I18N = {
     tgTitle: 'SUBSCRIBE ON TELEGRAM',
     tgBody: 'Get reports as a post series on publication day',
     tgBtn: 'OPEN IN TELEGRAM',
+    expiredTitle: 'Your access has ended',
+    expiredText: 'The full report is available to subscribers. Subscribe to finish reading it.',
+    expiredBtn: 'Subscribe',
+    guestTitle: 'This report is for members',
+    guestText: 'Sign in with your email to read it in full.',
+    guestBtn: 'Sign in',
+    welcome: 'You are signed in and the report is open. To hear about new reports on Telegram,',
+    welcomeLink: 'follow the free channel',
     disclaimerTitle: '// DISCLAIMER',
     disclaimerText: 'Materials are informational and analytical in nature and do not constitute individual investment advice. BelFed is not responsible for decisions made on the basis of this data. Past performance does not guarantee future results.',
   }
 };
 
-let state = { lang: 'ru', report: null, sections: [] };
+let state = { lang: 'ru', report: null, sections: [], gated: false, signedIn: false };
 
 function escapeHtml(s) {
   if (s == null) return '';
@@ -322,12 +344,26 @@ function renderReport() {
     `;
   }).join('');
 
+  // Without access the server returns the header only; say why and what to do.
+  const offerHtml = !state.gated ? '' : `<div class="access-offer">
+      <h3>${escapeHtml(state.signedIn ? t.expiredTitle : t.guestTitle)}</h3>
+      <p>${escapeHtml(state.signedIn ? t.expiredText : t.guestText)}</p>
+      <a href="${state.signedIn ? '/billing.html' : '/members.html#signin'}">${escapeHtml(state.signedIn ? t.expiredBtn : t.guestBtn)}</a>
+    </div>`;
+  const fromSignup = new URLSearchParams(location.search).get('from') === 'signup';
+  const channel = state.lang === 'ru' ? 'https://t.me/BelFedFreeRU' : 'https://t.me/BelFedFreeEN';
+  const welcomeHtml = fromSignup && !state.gated
+    ? `<div class="welcome-note">${escapeHtml(t.welcome)} <a href="${channel}" target="_blank" rel="noopener">${escapeHtml(t.welcomeLink)}</a>.</div>`
+    : '';
+
   document.getElementById('content').innerHTML = `
+    ${welcomeHtml}
     <div class="report-meta">${escapeHtml(dateStr)} · ${escapeHtml(typeStr)}${pdfHtml}</div>
     <div class="report-title">${escapeHtml(title)}</div>
     ${subtitleHtml}
     ${tags ? `<div class="report-tags">${tags}</div>` : ''}
     ${coverHtml}
+    ${offerHtml}
     ${sectionHtml}
     <div class="tg-cta">
       <div style="font-size:13px;letter-spacing:2px;font-weight:bold;margin-bottom:6px">// ${escapeHtml(t.tgTitle)}</div>
@@ -384,6 +420,7 @@ async function loadReport() {
     if (res.ok) {
       const json = await res.json();
       if (json.ok) {
+        state.signedIn = !!userJwt;
         applyLoaded(json);
         return;
       }
@@ -417,6 +454,7 @@ async function loadReport() {
 function applyLoaded(json) {
   state.report = json.report;
   state.sections = json.sections || [];
+  state.gated = json.gated === true;
   const banner = document.getElementById('draft-banner');
   if (banner) {
     if (json.report && json.report.status && json.report.status !== 'published') {

@@ -39,5 +39,27 @@ if(seconds<=0){clearInterval(timer);window.location.href='/members.html';return;
 el.textContent='Переход в личный кабинет через '+seconds+' секунд…';
 },1000);
 </script>
+<script src="/research-signup-return.js"></script>
+<script>
+(function () {
+  // Signup started on a report page: sign in from the link and go back to it.
+  var h = new URLSearchParams(location.hash.slice(1));
+  var at = h.get('access_token'), rt = h.get('refresh_token');
+  if (!at || !rt || !window.BelfedSignupReturn.pending()) return;
+  clearInterval(timer);
+  el.textContent = 'Открываем отчёт…';
+  var s = document.createElement('script');
+  s.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
+  s.onload = function () {
+    var sb = supabase.createClient('https://obujqvqqmyfcfflhqvud.supabase.co', 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9idWpxdnFxbXlmY2ZmbGhxdnVkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQzNDgxNjYsImV4cCI6MjA4OTkyNDE2Nn0.syl4YBLbf8aBitxyK3gCL51pPYxWjEW99mMTXJaQQ8w');
+    sb.auth.setSession({ access_token: at, refresh_token: rt }).then(function (r) {
+      try { history.replaceState(null, '', location.pathname); } catch (e) {}
+      if (!window.BelfedSignupReturn.resume(r.data && r.data.session)) location.href = '/members.html';
+    });
+  };
+  s.onerror = function () { location.href = '/members.html'; };
+  document.head.appendChild(s);
+})();
+</script>
 </body>
 </html>
